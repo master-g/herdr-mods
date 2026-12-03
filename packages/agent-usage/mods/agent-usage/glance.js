@@ -16,7 +16,7 @@
 
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { readTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, window as app } from "herdr";
+import { readTextFile, writeTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, notify, window as app } from "herdr";
 import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor, agentName } from "./limits.js";
 import { WEEK_MS } from "./pace.js";
 
@@ -72,6 +72,28 @@ function snapshotCodex(s) {
   };
 }
 
+// The agents whose limits aren't shown or weighed: `hidden.json` in this mod's folder (in archdotfiles, so in
+// git). A right click on a widget row or a dialog ruler hides its agent; the dialog's Hidden line shows it again.
+// Kept in shared state too, so the widget and the dialog agree.
+const HIDDEN = () => `${appHome()}/mods/agent-usage/hidden.json`;
+const HIDDEN_KEY = "agent-usage.hidden";
+export const hidden = () => { const v = shared(HIDDEN_KEY); return Array.isArray(v) ? v : []; };
+export async function loadHidden() {
+  let list = [];
+  try { const v = JSON.parse(await readTextFile(HIDDEN()) ?? "[]"); if (Array.isArray(v)) list = v.filter((x) => typeof x === "string"); } catch {}
+  setShared(HIDDEN_KEY, list);
+}
+export function setHidden(agent, hide) {
+  const list = hidden().filter((a) => a !== agent);
+  if (hide) list.push(agent);
+  list.sort();
+  setShared(HIDDEN_KEY, list);
+  const text = `${JSON.stringify(list)}\n`;
+  readTextFile(HIDDEN()).catch(() => null).then((now) => writeTextFile(HIDDEN(), text, now ?? null))
+    .catch((e) => notify({ title: "Agent usage", body: `hidden.json not written: ${e?.message ?? e}`, level: "error" }));
+  if (hide) notify({ title: "Agent usage", body: `${agentName(agent)} hidden. The usage dialog's Hidden line shows it again.`, level: "info" });
+}
+
 export function publishLimits(s) {
   if ((shared(DASHBOARD_LIMITS)?.at ?? 0) >= s.at) return;
   const w = s.weeks.claude;
@@ -96,7 +118,7 @@ export default class Glance {
     this.hoverAgent = null;
     this.shown = null;     // what render() draws: one forecast per agent with a reading
     if (checking()) return;
-    cx.spawn(async (cx) => { await this.look(cx, true); });
+    cx.spawn(async (cx) => { await loadHidden(); await this.look(cx, true); });
     this.askMoshi(cx);
     cx.timer.every(TICK, (cx) => {
       if (app()?.active === false) return;
@@ -165,7 +187,9 @@ export default class Glance {
   }
 
   updateShown(now) {
-    const shown = widgetRows(this.reading, this.codex, now, this.others);
+    const h = hidden();
+    const shown = widgetRows(h.includes("claude") ? null : this.reading, h.includes("codex") ? null : this.codex, now,
+      this.others.filter((o) => !h.includes(o.agent)));
     const sig = JSON.stringify(shown);
     if (sig === this.sig) return false;
     this.sig = sig;
@@ -220,6 +244,13 @@ export default class Glance {
     return { week: pick("week"), short: pick("short") };
   }
 
+  hide(agent, cx) {
+    cx.stop_propagation();
+    setHidden(agent, true);
+    this.updateShown(Date.now());
+    cx.notify();
+  }
+
   render(_cx) {
     this.syncDashboard(Date.now());
     const rows = this.shown ?? [];
@@ -250,7 +281,7 @@ export default class Glance {
   }
 
   tip(x) {
-    return `${x.label === agentName(x.agent) || x.label.startsWith(`${agentName(x.agent)} `) ? "" : `${agentName(x.agent)} `}${x.label}${x.weekly ? " week" : ""} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""}`;
+    return `${x.label === agentName(x.agent) || x.label.startsWith(`${agentName(x.agent)} `) ? "" : `${agentName(x.agent)} `}${x.label}${x.weekly ? " week" : ""} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""} · right-click hides`;
   }
 
   side(t, rows, width) {
@@ -263,7 +294,7 @@ export default class Glance {
     const mono = MONO();
     if (rows.length === 1) {
       const x = rows[0];
-      el.child(h_flex().gap(5).items_center()
+      el.child(h_flex().id(`usage-row-${x.agent}`).gap(5).items_center().on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
         .child(agentIcon(x.agent, 12))
         .child(div().flex_1().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.label))
         .child(div().font_family(mono).text_size(13).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
@@ -272,6 +303,7 @@ export default class Glance {
       el.gap(5);
       for (const x of rows) {
         const row = h_flex().id(`usage-row-${x.agent}`).h(13).gap(width < 210 ? 4 : 8).items_center()
+          .on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
           .tooltip(this.tip(x))
           .on_hover((over, cx) => {
             if (!over && this.hoverAgent !== x.agent) return;
@@ -305,7 +337,7 @@ export default class Glance {
       .hover((st) => st.bg(t.hover)).on_click(() => this.open());
     if (!rows.length) return el.child(div().text_size(11.5).text_color(t.dim).child("—"));
     for (const x of rows) {
-      el.child(v_flex().id(`usage-rail-${x.agent}`).items_center().tooltip(this.tip(x))
+      el.child(v_flex().id(`usage-rail-${x.agent}`).items_center().tooltip(this.tip(x)).on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
         .child(h_flex().gap(2).items_center().h(14)
           .child(agentIcon(x.agent, 10))
           .child(div().font_family(MONO()).text_size(10.5).font_semibold().text_color(x.old ? t.dim : levelColor(x.level, t)).child(`${x.pct}%`)))

@@ -33,7 +33,7 @@ import { exec, readTextFile, writeTextFile, home, appHome, checking, machines, s
 import { prepare, weekView, rangeView, yearView, burning, tokens, weekSpan, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, YEAR_WEEKS, COLORS, TOP, shiftDay } from "./reduce.js";
 import { HOUR_MS, localMidnight, nextLocalMidnight, usableStart, WEEK_MS, evenAt } from "./pace.js";
 import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, shortWhen as whenShort, AGENT_NAMES, otherWindows } from "./limits.js";
-import Glance, { agentIcon, publishLimits } from "./glance.js";
+import Glance, { agentIcon, publishLimits, hidden, setHidden, loadHidden } from "./glance.js";
 import * as alias from "./alias.js";
 
 const HERE = () => `${appHome()}/mods/agent-usage`;
@@ -246,6 +246,7 @@ export default class Usage extends View {
     if (checking()) return;
     cx.timer.after(300, () => this.handle.focus());
     cx.spawn(async (cx) => {
+      await loadHidden();
       await this.restore(cx);
       cx.notify();
       await this.collect(cx);
@@ -596,7 +597,8 @@ export default class Usage extends View {
   // The verdict, the rulers and the default focus, at the snapshot's own moment: the chart is of
   // that moment too, so all say the same until the next collection.
   reading() {
-    const key = `${this.version}`;
+    const h = hidden();
+    const key = `${this.version}|${h.join()}`;
     if (this.memo?.key === key) return this.memo;
     const s = this.snap;
     const now = s?.at ?? Date.now();
@@ -606,7 +608,7 @@ export default class Usage extends View {
     const rulers = [];
     for (const agent of ["claude", "codex"]) {
       const w = weeks[agent];
-      if (!w || w.none) continue;
+      if (!w || w.none || h.includes(agent)) continue;
       const b = limitBlock(w.pct, w.end, WEEK_MS, now);
       if (!b) continue;
       verdicts.push({ agent, level: b.level, block: b, ...verdict(AGENTS[agent], b, w.burst, now) });
@@ -614,18 +616,18 @@ export default class Usage extends View {
     }
     // The shorter windows, when there is a reading of one.
     const fh = weeks.claude?.fiveHour;
-    if (fh && fh.pct != null && fh.resets) {
+    if (fh && fh.pct != null && fh.resets && !h.includes("claude")) {
       const b = limitBlock(fh.pct, fh.resets, 5 * HOUR_MS, now);
       if (b) rulers.push({ id: "claude-5h", agent: "claude", week: false, name: "Claude 5 hours", plan: null, block: b, windowMs: 5 * HOUR_MS });
     }
-    for (const x of [lx?.primary, lx?.secondary]) {
+    for (const x of h.includes("codex") ? [] : [lx?.primary, lx?.secondary]) {
       if (!x || x.pct == null || !x.resets || !x.windowMinutes || x.windowMinutes >= 10080) continue;
       const b = limitBlock(x.pct, x.resets, x.windowMinutes * 60_000, now);
       if (b) rulers.push({ id: `codex-${x.windowMinutes}`, agent: "codex", week: false, name: x.windowMinutes === 300 ? "Codex 5 hours" : `Codex ${dur(x.windowMinutes * 60_000)}`, plan: null, block: b, windowMs: x.windowMinutes * 60_000 });
     }
     // Moshi's agents, and Claude's named windows: a ruler each, a verdict for each week. They have no chart
     // (no `view`); a window of days is ruled by the day.
-    for (const w of otherWindows(s?.others)) {
+    for (const w of otherWindows(s?.others).filter((x) => !h.includes(x.agent))) {
       const b = limitBlock(w.x.pct, w.x.resets, w.x.windowMs, now);
       if (!b) continue;
       if (w.weekly) verdicts.push({ agent: w.agent, level: b.level, block: b, ...verdict(w.name.replace(/ week$/, ""), b, null, now) });
@@ -634,7 +636,7 @@ export default class Usage extends View {
     // The headline has room for two: the two most in danger.
     const said = byDanger(verdicts).slice(0, 2);
     const weekly = rulers.filter((r) => r.week && r.view);
-    const worst = byDanger(weekly)[0]?.agent ?? Object.keys(weeks)[0] ?? "claude";
+    const worst = byDanger(weekly)[0]?.agent ?? Object.keys(weeks).find((a) => !h.includes(a)) ?? "claude";
     this.memo = { key, verdicts: said, rulers, worst };
     return this.memo;
   }
@@ -718,11 +720,23 @@ export default class Usage extends View {
     const { rulers } = this.reading();
     if (!rulers.length) {
       const w = this.snap.weeks?.claude;
-      return el.child(div().h(NAME_H).text_size(BODY).text_color(t.muted)
+      el.child(div().h(NAME_H).text_size(BODY).text_color(t.muted)
         .child(w?.stale ? `No reading since the reset ${when(w.stale, Date.now())}.` : "No limit reading yet."));
     }
     rulers.forEach((r, i) => el.child(this.ruler(t, r).when(i > 0, (d) => d.mt(RULER_GAP))));
-    return el;
+    return el.child(this.hiddenLine(t));
+  }
+
+  // The hidden agents (glance.js hidden), each a press from showing again. Nothing when none is.
+  hiddenLine(t) {
+    const h = hidden();
+    if (!h.length) return div();
+    return h_flex().h(NAME_H).mt(RULER_GAP).gap(8).items_center().text_size(LABEL).text_color(t.dim)
+      .child(div().child("Hidden"))
+      .children(h.map((a) => h_flex().id(`usage-unhide-${a}`).gap(5).px(6).h(20).items_center().rounded(4).cursor_pointer()
+        .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip("Show again")
+        .on_click((_e, cx) => { setHidden(a, false); cx.notify(); })
+        .child(agentIcon(a, 12)).child(div().child(AGENTS[a] ?? a))));
   }
 
   // One limit: its name and where it stands; the bar (what each project ate, what this pace will
@@ -762,6 +776,7 @@ export default class Usage extends View {
     row1.child(div().text_size(BODY).text_color(dim ? t.dim : t.muted).child(out ? `until ${whenShort(b.resets, now)}` : `resets ${whenShort(b.resets, now)}`));
     const el = v_flex().id(`usage-ruler-${r.id}`).flex_none().cursor_pointer()
       .on_click((_e, cx) => { this.focus = r.agent; cx.notify(); })
+      .on_mouse_down("right", (_e, cx) => { setHidden(r.agent, true); cx.notify(); })
       .child(row1);
     if (!W) return el.child(div().h(BAR_H + TICKS_H));
     // Row 2: the bar.
@@ -950,7 +965,7 @@ export default class Usage extends View {
   // The weekly limits with a reading, Claude first.
   weekly() {
     const w = this.snap?.weeks ?? {};
-    return ["claude", "codex"].filter((a) => w[a] && !w[a].none);
+    return ["claude", "codex"].filter((a) => w[a] && !w[a].none && !hidden().includes(a));
   }
 
   // The switch of the weekly limits, when the charts take turns (narrow).
@@ -1633,7 +1648,7 @@ export default class Usage extends View {
 
   // The weekly limits with earlier weeks: [agent, weeks].
   earlierGroups() {
-    return ["claude", "codex"].map((a) => [a, this.snap?.weeks?.[a]?.earlier ?? []]).filter(([, e]) => e.length);
+    return ["claude", "codex"].filter((a) => !hidden().includes(a)).map((a) => [a, this.snap?.weeks?.[a]?.earlier ?? []]).filter(([, e]) => e.length);
   }
 
   // The year, across the whole width: the calendar (its cells as big as the width allows, within
@@ -1761,7 +1776,7 @@ export default class Usage extends View {
     const W = this.dims?.width ?? 1280, H = this.dims?.height ?? 1040;
     const clamp = (v, a, b) => Math.max(a, Math.min(b, Math.round(v)));
     const n = this.snap ? this.reading().rulers.length : 2;
-    const rulersH = n ? n * RULER_H + (n - 1) * RULER_GAP : NAME_H;
+    const rulersH = (n ? n * RULER_H + (n - 1) * RULER_GAP : NAME_H) + (hidden().length ? RULER_GAP + NAME_H : 0);
     const earlier = this.earlierGroups().length > 0;
     const yearOne = W >= YEAR_ONE_ROW;
     const inner = W - 2 * PAD;
