@@ -33,7 +33,7 @@ import { exec, readTextFile, writeTextFile, home, appHome, checking, machines, s
 import { prepare, weekView, rangeView, yearView, burning, tokens, weekSpan, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, YEAR_WEEKS, COLORS, TOP, shiftDay } from "./reduce.js";
 import { HOUR_MS, localMidnight, nextLocalMidnight, usableStart, WEEK_MS, evenAt } from "./pace.js";
 import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, shortWhen as whenShort, AGENT_NAMES, otherWindows } from "./limits.js";
-import Glance, { agentIcon, publishLimits, hidden, setHidden, loadHidden } from "./glance.js";
+import Glance, { agentIcon, poolIcon, publishLimits, hidden, setHidden, loadHidden } from "./glance.js";
 import * as alias from "./alias.js";
 
 const HERE = () => `${appHome()}/mods/agent-usage`;
@@ -631,7 +631,7 @@ export default class Usage extends View {
       const b = limitBlock(w.x.pct, w.x.resets, w.x.windowMs, now);
       if (!b) continue;
       if (w.weekly) verdicts.push({ agent: w.agent, level: b.level, block: b, ...verdict(w.name.replace(/ week$/, ""), b, null, now) });
-      rulers.push({ id: w.id, agent: w.agent, week: w.x.windowMs >= 86_400_000, name: w.name, plan: null, block: b, view: null, windowMs: w.x.windowMs });
+      rulers.push({ id: w.id, agent: w.agent, pool: w.x.name || null, week: w.x.windowMs >= 86_400_000, name: w.name, plan: null, block: b, view: null, windowMs: w.x.windowMs });
     }
     // The headline has room for two: the two most in danger.
     const said = byDanger(verdicts).slice(0, 2);
@@ -755,7 +755,7 @@ export default class Usage extends View {
     const end = out ? 100 : Math.min(100, p?.projected ?? b.pct);
     // Row 1: the name, the plan; where it stands.
     const row1 = h_flex().h(NAME_H).flex_none().gap(10).items_center().text_color(dim ? t.dim : t.foreground)
-      .child(h_flex().gap(7).items_center().child(agentIcon(r.agent, 15)).child(div().text_size(SECTION).font_semibold().child(r.name)))
+      .child(h_flex().gap(7).items_center().child(agentIcon(poolIcon(r.agent, r.pool), 15)).child(div().text_size(SECTION).font_semibold().child(r.name)))
       .when(Boolean(r.plan), (d) => d.child(div().text_size(BODY).text_color(t.dim).child(r.plan)))
       .child(div().flex_1());
     if (stale) {

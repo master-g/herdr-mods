@@ -265,9 +265,9 @@ export function otherWindows(others) {
 export function widgetRows(claude, codex, now, others = []) {
   const at = { claude: claude?.at ?? null };
   const blocks = [];
-  const add = (agent, label, x, windowMs, own) => {
+  const add = (agent, label, x, windowMs, own, pool = null) => {
     const b = x ? limitBlock(x.pct, x.resets, windowMs, now) : null;
-    if (b) blocks.push({ agent, label, weekly: windowMs === WEEK_MS, b, own });
+    if (b) blocks.push({ agent, label, weekly: windowMs === WEEK_MS, b, own, pool });
   };
   add("claude", "Claude", claude, WEEK_MS, true);
   add("claude", "Claude 5h", claude?.fiveHour, 5 * HOUR_MS, false);
@@ -277,21 +277,21 @@ export function widgetRows(claude, codex, now, others = []) {
   for (const w of otherWindows(others)) {
     if (!order.includes(w.agent)) order.push(w.agent);
     at[w.agent] ??= w.at;
-    add(w.agent, w.short, w.x, w.x.windowMs, false);
+    add(w.agent, w.short, w.x, w.x.windowMs, false, w.x.name || null);
   }
   const ranked = byDanger(blocks, (x) => x.b);
   const rows = [];
   for (const agent of order) {
     const worst = ranked.find((x) => x.agent === agent);
     if (!worst) continue;
-    const { label, weekly, b, own } = worst;
+    const { label, weekly, b, own, pool } = worst;
     const t = at[agent];
     const stale = t != null && now - t > 6 * HOUR_MS;
     const reading = agent === "claude" ? claude : codex?.week;
     // The burn is of Claude's and Codex's own weeks only, the readings with samples.
     const bu = own && weekly && !stale ? burn(reading, reading.at ?? now, now) : null;
     const words = stale ? `as of ${WEEKDAYS[new Date(t).getDay()]} ${clock(t)}` : short(b, now);
-    rows.push({ agent, label, weekly, primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
+    rows.push({ agent, pool, label, weekly, primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
       level: b.level, old: stale, words, rate: bu ? `${formatRate(bu.perHour)}%/h` : null });
   }
   return rows;

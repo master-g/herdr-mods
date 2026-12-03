@@ -46,7 +46,9 @@ const MONO = () => settings()?.font_family ?? "JetBrains Mono";
 // The agents' own icons, in full color, from the app's home.
 // Herdr's own icons (<app>/icons). A one-color one (currentColor) is drawn in the text's color.
 export const ICON = { claude: "icons/claude.svg", codex: "icons/codex.svg", antigravity: "icons/antigravity.svg", kimi: "icons/kimi.svg" };
-const MONO_ICON = { grok: "icons/grok.svg" };
+const MONO_ICON = { grok: "icons/grok.svg", gemini: "icons/gemini.svg" };
+// A pool with an icon of its own (Antigravity's Gemini) shows it; others (Claude+GPT, Fable) their agent's.
+export const poolIcon = (agent, pool) => { const k = (pool ?? "").toLowerCase(); return MONO_ICON[k] || ICON[k] ? k : agent; };
 // An agent with no icon gets its initial.
 export const agentIcon = (agent, size) => MONO_ICON[agent] ? svg(MONO_ICON[agent]).size(size).flex_none().text_color(theme().foreground)
   : ICON[agent] ? image(ICON[agent]).w(size).h(size).flex_none()
@@ -295,7 +297,7 @@ export default class Glance {
     if (rows.length === 1) {
       const x = rows[0];
       el.child(h_flex().id(`usage-row-${x.agent}`).gap(5).items_center().on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
-        .child(agentIcon(x.agent, 12))
+        .child(agentIcon(poolIcon(x.agent, x.pool), 12))
         .child(div().flex_1().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.label))
         .child(div().font_family(mono).text_size(13).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
       el.child(this.track(t, x, 4, 8));
@@ -311,7 +313,7 @@ export default class Glance {
             cx.notify();
           });
         row.child(h_flex().w(width < 210 ? 62 : width < 250 ? 74 : 96).flex_none().gap(5).items_center()
-          .child(agentIcon(x.agent, 12))
+          .child(agentIcon(poolIcon(x.agent, x.pool), 12))
           .child(div().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
           .child(div().flex_1().min_w(0).child(this.track(t, x, 4, 8)))
           .child(div().w(32).flex_none().text_right().font_family(mono).text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`));
@@ -323,7 +325,7 @@ export default class Glance {
     const color = x.old ? t.dim : x.level === "ok" ? t.muted : levelColor(x.level, t);
     const footer = h_flex().id("usage-forecast").gap(6).items_center().text_size(11.5)
       .tooltip(x.agent ? this.tip(x) : rows.map((r) => this.tip(r)).join("\n"))
-      .when(Boolean(x.agent), (d) => d.child(agentIcon(x.agent, 12)))
+      .when(Boolean(x.agent), (d) => d.child(agentIcon(poolIcon(x.agent, x.pool), 12)))
       .child(div().flex_1().min_w(0).truncate().text_color(color).child(x.words));
     if (x.rate && width >= 250) footer.child(div().flex_none().font_family(mono).text_size(11).text_color(t.muted).child(x.rate));
     const working = agents().filter((a) => a.status === "working").length;
@@ -339,7 +341,7 @@ export default class Glance {
     for (const x of rows) {
       el.child(v_flex().id(`usage-rail-${x.agent}`).items_center().tooltip(this.tip(x)).on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
         .child(h_flex().gap(2).items_center().h(14)
-          .child(agentIcon(x.agent, 10))
+          .child(agentIcon(poolIcon(x.agent, x.pool), 10))
           .child(div().font_family(MONO()).text_size(10.5).font_semibold().text_color(x.old ? t.dim : levelColor(x.level, t)).child(`${x.pct}%`)))
         .child(div().w(28).child(this.track(t, x, 2, 0))));
     }
