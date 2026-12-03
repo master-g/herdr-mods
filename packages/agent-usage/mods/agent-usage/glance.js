@@ -190,6 +190,7 @@ export default class Glance {
 
   updateShown(now) {
     const h = hidden();
+    this.hiddenSig = h.join();
     const shown = widgetRows(h.includes("claude") ? null : this.reading, h.includes("codex") ? null : this.codex, now,
       this.others.filter((o) => !h.includes(o.agent)));
     const sig = JSON.stringify(shown);
@@ -255,6 +256,8 @@ export default class Glance {
 
   render(_cx) {
     this.syncDashboard(Date.now());
+    // setShared re-renders every mod: an agent hidden or shown in the dialog leaves or comes back here at once.
+    if (hidden().join() !== this.hiddenSig) this.updateShown(Date.now());
     const rows = this.shown ?? [];
     const t = theme(), width = sidebarWidth();
     return width < 160
