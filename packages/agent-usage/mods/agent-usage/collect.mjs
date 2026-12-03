@@ -11,8 +11,10 @@
 //   --now <ms>      the time to count days from (tests)
 //   --docker-timeout <ms>  how long docker may take to answer (default 3000; a copy gets 10 times that)
 //   --pretty        indent the JSON
-//   --limits        only Claude's limits (the statusline's file and limits.json): the sidebar
-//                   widget's poll, which must cost no more than that
+//   --limits        only Claude's limits (the statusline's file and limits.json) and the other agents'
+//                   from moshi.json: the sidebar widget's poll, which must cost no more than that
+//   --moshi         ask Moshi (`moshi usage`) for every agent's limits and keep them in <state>/moshi.json,
+//                   unless that file is under a minute old; prints nothing. MOSHI_BIN: the moshi to run
 //
 // Node >= 18, no dependencies. Prints one JSON document on stdout; errors go to
 // stderr with exit code 1. Missing sources are empty parts, never errors.
@@ -28,7 +30,8 @@
 //             (resets of the limit inside the window) and earlier weeks; codex: the newest
 //             rate_limits (primary, secondary, plan) and, for its weekly window, the reading, the
 //             hourly trail, recent samples and its restarts (week: { pct, resets, trail, samples, restarts },
-//             codexTrail) and the earlier weeks' peaks (weeks)
+//             codexTrail) and the earlier weeks' peaks (weeks); others: what moshi.json read of every other
+//             agent, and Claude's named windows: [{ agent, at, windows: [{ name, pct, resets, windowMs }] }]
 //   top       the TOP_MOST biggest sessions by tokens of the last TOP_DAYS, both agents
 //   recent    what each project spent in the last 60 and 15 minutes (replies, tokens, cost)
 //   older     Claude Code's own daily counts from before the first transcript
@@ -108,7 +111,7 @@ const CODEX_NEEDLES = ['"type":"session_meta"', '"type":"turn_context"', '"type"
 // ---------------------------------------------------------------- arguments
 
 function parseArgs(argv) {
-  const o = { home: null, state: undefined, rg: true, now: null, pretty: false, help: false, limits: false, dockerTimeout: 3000 };
+  const o = { home: null, state: undefined, rg: true, now: null, pretty: false, help: false, limits: false, moshi: false, dockerTimeout: 3000 };
   for (let i = 0; i < argv.length; i++) {
     let a = argv[i];
     let inline = null;
@@ -127,6 +130,7 @@ function parseArgs(argv) {
     else if (a === '--docker-timeout') { o.dockerTimeout = Number(val()); if (!Number.isFinite(o.dockerTimeout) || o.dockerTimeout <= 0) throw new Error('--docker-timeout needs a number of ms'); }
     else if (a === '--pretty') o.pretty = true;
     else if (a === '--limits') o.limits = true;
+    else if (a === '--moshi') o.moshi = true;
     else if (a === '--help' || a === '-h') o.help = true;
     else throw new Error(`unknown flag ${argv[i]}`);
   }
@@ -1193,10 +1197,10 @@ function finish(col, sources, home, now) {
 
 // ---------------------------------------------------------------- limits and history
 
-function claudeLimits(home) {
+function claudeLimits(home, moshi = []) {
   const p = path.join(home, '.claude', 'statusline', '.usage-cache.json');
   let st;
-  try { st = fs.statSync(p); } catch { return null; }
+  try { st = fs.statSync(p); } catch { return moshiClaude(moshi.find((a) => a.agent === 'claude-code')); }
   const c = readJson(p);
   if (!c || typeof c !== 'object') return null;
   const ms = (x) => { if (x === null || x === undefined) return null; const t = typeof x === 'number' ? x : Date.parse(x); return Number.isFinite(t) ? t : null; };
@@ -1219,6 +1223,77 @@ function claudeLimits(home) {
   }
   // `obs` is the history step's (claudeWeek) and is taken out before printing.
   return { at: Math.round(st.mtimeMs), fiveHour, week, weeks: [], obs };
+}
+
+// ---------------------------------------------------------------- Moshi
+// `moshi usage` (moshi-hook) reads each provider's own quota endpoint: Claude, Codex, Grok, Antigravity, Kimi,
+// Z.ai. `--moshi` keeps its answer in <state>/moshi.json, only what is shown: the agent, when Moshi read it,
+// and each window's percentage and reset. Never `--sync`.
+
+const MOSHI_FRESH = 60_000;
+const MOSHI_TIMEOUT = 30_000;
+const MOSHI_V = 1;
+const WINDOW_UNIT = { h: 3_600_000, d: 86_400_000 };
+
+// Moshi's windows as { name, pct, resets, windowMs }. "7d" is the agent's week (name ''), "Gemini 5h" a pool's
+// five hours; a label with no length ("Fable") takes that of a window resetting at the same minute, else none.
+// Resets are rounded to the minute: Moshi's move by milliseconds between readings.
+function moshiWindows(list) {
+  const ms = (x) => { const t = Date.parse(x); return Number.isFinite(t) ? Math.round(t / 60_000) * 60_000 : null; };
+  const out = (Array.isArray(list) ? list : []).filter((w) => typeof w?.usedPercentage === 'number').map((w) => {
+    const label = String(w.label ?? '').trim();
+    const m = /^(.*?)\s*(\d+)\s*([hd])$/.exec(label);
+    return { name: m ? m[1] : label, pct: w.usedPercentage, resets: w.resetsAt ? ms(w.resetsAt) : null, windowMs: m ? Number(m[2]) * WINDOW_UNIT[m[3]] : null };
+  });
+  for (const w of out) if (!w.windowMs && w.resets) w.windowMs = out.find((x) => x.windowMs && x.resets === w.resets)?.windowMs ?? null;
+  return out;
+}
+
+function moshiAgents(list) {
+  return (Array.isArray(list) ? list : []).filter((a) => typeof a?.agent === 'string').map((a) => {
+    const at = Date.parse(a.capturedAt);
+    return { agent: a.agent, at: Number.isFinite(at) ? at : null, windows: moshiWindows(a.windows) };
+  }).filter((a) => a.windows.length);
+}
+
+function moshiBin(home) {
+  return [process.env.MOSHI_BIN, '/opt/homebrew/bin/moshi', '/usr/local/bin/moshi', path.join(home, '.local', 'bin', 'moshi')].find((p) => p && exists(p));
+}
+
+// A failed or empty answer leaves the last good file as it is.
+function refreshMoshi(home, stateDir) {
+  const file = path.join(stateDir, 'moshi.json');
+  try { if (Date.now() - fs.statSync(file).mtimeMs < MOSHI_FRESH) return; } catch {}
+  const bin = moshiBin(home);
+  if (!bin) throw new Error('moshi not found');
+  const r = spawnSync(bin, ['usage'], { encoding: 'utf8', timeout: MOSHI_TIMEOUT, maxBuffer: 1 << 24 });
+  if (r.status !== 0) throw new Error(`moshi usage: ${r.error?.message ?? (r.stderr.trim().split('\n')[0] || `exit ${r.status}`)}`);
+  const agents = moshiAgents(JSON.parse(r.stdout));
+  if (!agents.length) return;
+  fs.mkdirSync(stateDir, { recursive: true });
+  writeAtomic(file, { v: MOSHI_V, at: Date.now(), agents });
+}
+
+function readMoshi(stateDir) {
+  const v = stateDir ? readJson(path.join(stateDir, 'moshi.json')) : null;
+  return v?.v === MOSHI_V && Array.isArray(v.agents) ? v.agents : [];
+}
+
+// Claude's week and five hours from Moshi, when there is no statusline file: the same shape as claudeLimits'.
+function moshiClaude(a) {
+  const week = a?.windows.find((w) => !w.name && w.windowMs === 7 * WINDOW_UNIT.d && w.resets);
+  const fh = a?.windows.find((w) => !w.name && w.windowMs === 5 * WINDOW_UNIT.h);
+  if (!week && !fh) return null;
+  const obs = week ? { at: a.at, pct: week.pct, peak: null, samples: [], judged: false } : null;
+  const r = obs ? claudeStep(null, obs) : null;
+  return { at: a.at, fiveHour: fh ? { pct: fh.pct, resets: fh.resets } : null, week: r ? { pct: r.pct, resets: week.resets, samples: r.samples, trail: [], restarts: [] } : null, weeks: [], obs };
+}
+
+// The agents shown beside Claude's and Codex's own readings: Codex's come from its session files, and
+// Claude's unnamed windows from claudeLimits, so only Claude's named ones ("Fable") are kept.
+function moshiOthers(agents) {
+  return agents.filter((a) => a.agent !== 'codex').map((a) => a.agent === 'claude-code'
+    ? { ...a, agent: 'claude', windows: a.windows.filter((w) => w.name) } : a).filter((a) => a.windows.length);
 }
 
 // The statusline's `week.seen`: { session id: [its last reading, when it moved there] }.
@@ -1486,8 +1561,15 @@ async function main(argv) {
 
   // The sidebar widget's poll: Claude's reading by the same rule as a collection's, from the
   // statusline's file and limits.json alone.
+  if (opt.moshi) {
+    if (!stateDir) throw new Error('--moshi needs a state folder');
+    refreshMoshi(home, stateDir);
+    return;
+  }
+
+  const moshi = readMoshi(stateDir);
   if (opt.limits) {
-    const limits = claudeLimits(home);
+    const limits = claudeLimits(home, moshi);
     if (limits && stateDir) {
       try {
         fs.mkdirSync(stateDir, { recursive: true });
@@ -1502,7 +1584,7 @@ async function main(argv) {
       }
     }
     if (limits) delete limits.obs;
-    process.stdout.write(JSON.stringify({ v: V, at: now, limits: { claude: limits } }, null, opt.pretty ? 1 : 0) + '\n');
+    process.stdout.write(JSON.stringify({ v: V, at: now, limits: { claude: limits, others: moshiOthers(moshi) } }, null, opt.pretty ? 1 : 0) + '\n');
     return;
   }
 
@@ -1542,7 +1624,7 @@ async function main(argv) {
   }
 
   const res = finish(col, sources, home, now);
-  const limits = claudeLimits(home);
+  const limits = claudeLimits(home, moshi);
   const codex = res.codexLimits;
   if (codex) codex.weeks = earlierCodexWeeks(Object.fromEntries(res.codexWindows.slice(-TRAIL_WEEKS).map((w) => [String(w.resets), w.trail])), codex.week ? String(res.codexWindows.find((w) => w.current).resets) : null);
   let rows = res.rows;
@@ -1589,7 +1671,7 @@ async function main(argv) {
       docker: dk.status,
       dockerMs: dk.ms,
     },
-    limits: { claude: limits, codex },
+    limits: { claude: limits, codex, others: moshiOthers(moshi) },
     rows,
     sessions,
     older,

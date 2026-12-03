@@ -239,28 +239,58 @@ export function short(b, now) {
   return `heading for ${Math.round(p?.projected ?? b.pct)}%`;
 }
 
-// One forecast per agent in sidebar order. Each speaks for that agent's most urgent window.
-export function widgetRows(claude, codex, now) {
-  const old = claude?.at != null && now - claude.at > 6 * HOUR_MS;
+// The agents' names; an agent Moshi reads that isn't here goes by its id.
+export const AGENT_NAMES = { claude: "Claude", codex: "Codex", grok: "Grok", antigravity: "Antigravity", zai: "Z.ai", kimi: "Kimi" };
+export const agentName = (agent) => AGENT_NAMES[agent] ?? agent;
+
+// The windows Moshi read that a forecast can be made of (collect.mjs moshiOthers): those of a known length.
+// `short`: the sidebar's label, the pool's name or the agent's ("Gemini 5h", "Kimi"); `name`: the dialog's.
+export function otherWindows(others) {
+  const out = [];
+  for (const o of Array.isArray(others) ? others : []) {
+    (o.windows ?? []).forEach((w, i) => {
+      if (!w.windowMs || w.pct == null || !w.resets) return;
+      const weekly = w.windowMs === WEEK_MS;
+      const len = weekly ? "" : ` ${w.windowMs === 5 * HOUR_MS ? "5 hours" : dur(w.windowMs)}`;
+      out.push({ id: `${o.agent}-${i}`, agent: o.agent, at: o.at ?? null, x: w, weekly,
+        short: `${w.name || agentName(o.agent)}${weekly ? "" : ` ${dur(w.windowMs)}`}`,
+        name: `${agentName(o.agent)}${w.name ? ` ${w.name}` : ""}${weekly ? " week" : len}` });
+    });
+  }
+  return out;
+}
+
+// One forecast per agent in sidebar order (Claude, Codex, then Moshi's). Each speaks for that agent's most
+// urgent window. A reading over six hours old is said as such.
+export function widgetRows(claude, codex, now, others = []) {
+  const at = { claude: claude?.at ?? null };
   const blocks = [];
-  const add = (agent, label, x, windowMs) => {
+  const add = (agent, label, x, windowMs, own) => {
     const b = x ? limitBlock(x.pct, x.resets, windowMs, now) : null;
-    if (b) blocks.push({ agent, label, weekly: windowMs === WEEK_MS, b });
+    if (b) blocks.push({ agent, label, weekly: windowMs === WEEK_MS, b, own });
   };
-  add("claude", "Claude", claude, WEEK_MS);
-  add("claude", "Claude 5h", claude?.fiveHour, 5 * HOUR_MS);
-  add("codex", "Codex", codex?.week, WEEK_MS);
-  if (codex?.short) add("codex", `Codex ${dur(codex.short.windowMs)}`, codex.short, codex.short.windowMs);
+  add("claude", "Claude", claude, WEEK_MS, true);
+  add("claude", "Claude 5h", claude?.fiveHour, 5 * HOUR_MS, false);
+  add("codex", "Codex", codex?.week, WEEK_MS, true);
+  if (codex?.short) add("codex", `Codex ${dur(codex.short.windowMs)}`, codex.short, codex.short.windowMs, false);
+  const order = ["claude", "codex"];
+  for (const w of otherWindows(others)) {
+    if (!order.includes(w.agent)) order.push(w.agent);
+    at[w.agent] ??= w.at;
+    add(w.agent, w.short, w.x, w.x.windowMs, false);
+  }
   const ranked = byDanger(blocks, (x) => x.b);
   const rows = [];
-  for (const agent of ["claude", "codex"]) {
+  for (const agent of order) {
     const worst = ranked.find((x) => x.agent === agent);
     if (!worst) continue;
-    const { label, weekly, b } = worst;
-    const stale = agent === "claude" && old;
+    const { label, weekly, b, own } = worst;
+    const t = at[agent];
+    const stale = t != null && now - t > 6 * HOUR_MS;
     const reading = agent === "claude" ? claude : codex?.week;
-    const bu = weekly && !stale ? burn(reading, reading.at ?? now, now) : null;
-    const words = stale ? `as of ${WEEKDAYS[new Date(claude.at).getDay()]} ${clock(claude.at)}` : short(b, now);
+    // The burn is of Claude's and Codex's own weeks only, the readings with samples.
+    const bu = own && weekly && !stale ? burn(reading, reading.at ?? now, now) : null;
+    const words = stale ? `as of ${WEEKDAYS[new Date(t).getDay()]} ${clock(t)}` : short(b, now);
     rows.push({ agent, label, weekly, primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
       level: b.level, old: stale, words, rate: bu ? `${formatRate(bu.perHour)}%/h` : null });
   }
@@ -271,8 +301,8 @@ export function widgetRows(claude, codex, now) {
 export function widgetForecast(rows, hoveredAgent) {
   const hovered = rows.find((r) => r.agent === hoveredAgent);
   if (hovered) return hovered;
-  if (rows.length === 2 && rows.every((r) => !r.old && r.level === "ok" && !r.rate)) {
-    return { agent: null, level: "ok", words: "both will last" };
+  if (rows.length >= 2 && rows.every((r) => !r.old && r.level === "ok" && !r.rate)) {
+    return { agent: null, level: "ok", words: rows.length === 2 ? "both will last" : "all will last" };
   }
   return rows.find((r) => r.primary);
 }

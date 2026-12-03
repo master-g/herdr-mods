@@ -435,6 +435,45 @@ test('sessions per day', () => {
   assert.equal(s({ d: '2026-11-24', where: 'container' }), 4); // S7, S9, S10 and Codex X
 });
 
+test("Moshi: kept by --moshi, read by --limits; Claude's week from it without a statusline", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-moshi-'));
+  const state = path.join(home, 'state');
+  const bin = path.join(home, 'moshi');
+  const answer = [
+    { agent: 'claude-code', hostName: 'h', capturedAt: '2026-11-21T10:00:00Z', windows: [
+      { label: '7d', usedPercentage: 38, resetsAt: '2026-11-25T12:00:00Z' },
+      { label: 'Fable', usedPercentage: 7, resetsAt: '2026-11-25T12:00:00.004Z' }] },
+    { agent: 'codex', capturedAt: '2026-11-21T10:00:00Z', windows: [{ label: '7d', usedPercentage: 1, resetsAt: '2026-11-25T12:00:00Z' }] },
+    { agent: 'zai', capturedAt: '2026-11-21T09:00:00Z', windows: [
+      { label: '5h', usedPercentage: 0, resetsAt: null },
+      { label: '7d', usedPercentage: 3, resetsAt: '2026-11-24T07:01:16.999Z' },
+      { label: 'MCP', usedPercentage: 0, resetsAt: '2026-11-30T02:00:00Z' }], cost: { currency: 'USD' } },
+  ];
+  fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = usage ] && cat <<'EOF'\n${JSON.stringify(answer)}\nEOF\n`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [SCRIPT, '--home', home, '--state', state, '--moshi'], { env: { ...process.env, MOSHI_BIN: bin }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '');
+  assert.ok(!fs.readFileSync(path.join(state, 'moshi.json'), 'utf8').includes('hostName'));
+  const doc = run(home, ['--state', state, '--limits']);
+  const resets = Date.parse('2026-11-25T12:00:00Z');
+  assert.equal(doc.limits.claude.at, Date.parse('2026-11-21T10:00:00Z'));
+  assert.deepEqual([doc.limits.claude.week.pct, doc.limits.claude.week.resets], [38, resets]);
+  assert.deepEqual(doc.limits.others, [
+    { agent: 'claude', at: Date.parse('2026-11-21T10:00:00Z'), windows: [{ name: 'Fable', pct: 7, resets, windowMs: 7 * 86_400_000 }] },
+    { agent: 'zai', at: Date.parse('2026-11-21T09:00:00Z'), windows: [
+      { name: '', pct: 0, resets: null, windowMs: 5 * 3_600_000 },
+      { name: '', pct: 3, resets: Date.parse('2026-11-24T07:01:00Z'), windowMs: 7 * 86_400_000 },
+      { name: 'MCP', pct: 0, resets: Date.parse('2026-11-30T02:00:00Z'), windowMs: null }] },
+  ]);
+  // A failing moshi keeps the last good answer.
+  fs.utimesSync(path.join(state, 'moshi.json'), new Date(0), new Date(0));
+  fs.writeFileSync(bin, '#!/bin/sh\nexit 3\n');
+  const bad = spawnSync(process.execPath, [SCRIPT, '--home', home, '--state', state, '--moshi'], { env: { ...process.env, MOSHI_BIN: bin }, encoding: 'utf8' });
+  assert.notEqual(bad.status, 0);
+  assert.equal(run(home, ['--state', state, '--limits']).limits.others.length, 2);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test('limits', () => {
   assert.deepEqual(base.limits.claude, {
     at: 1795520000000, fiveHour: null,
@@ -475,7 +514,7 @@ test('an empty home is an empty document, not an error', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-empty-'));
   for (const mode of ['file', 'norg']) {
     const d = run(home, [], mode);
-    assert.deepEqual([d.rows, d.sessions, d.limits, d.older, d.top, d.punch, d.punchDays, d.recent, d.took.docker], [[], [], { claude: null, codex: null }, { activity: [], tokens: [] }, [], [], 0, [], 'ok']);
+    assert.deepEqual([d.rows, d.sessions, d.limits, d.older, d.top, d.punch, d.punchDays, d.recent, d.took.docker], [[], [], { claude: null, codex: null, others: [] }, { activity: [], tokens: [] }, [], [], 0, [], 'ok']);
   }
   assert.ok(fs.existsSync(path.join(home, '.local', 'state', 'herdr-usage', 'history.json')));
 });

@@ -32,7 +32,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { exec, readTextFile, writeTextFile, home, appHome, checking, machines, spaces, panes, agents, theme, settings, shared, setShared, run, props, nextCommand, closeOverlay, window as app } from "herdr";
 import { prepare, weekView, rangeView, yearView, burning, tokens, weekSpan, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, YEAR_WEEKS, COLORS, TOP, shiftDay } from "./reduce.js";
 import { HOUR_MS, localMidnight, nextLocalMidnight, usableStart, WEEK_MS, evenAt } from "./pace.js";
-import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, shortWhen as whenShort } from "./limits.js";
+import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, shortWhen as whenShort, AGENT_NAMES, otherWindows } from "./limits.js";
 import Glance, { agentIcon, publishLimits } from "./glance.js";
 import * as alias from "./alias.js";
 
@@ -131,7 +131,7 @@ function share(f) {
 }
 const PLANS = { prolite: "Pro Lite", pro: "Pro", plus: "Plus", team: "Team", business: "Business", enterprise: "Enterprise", edu: "Edu", free: "Free" };
 const plan = (p) => (p ? PLANS[p] ?? p[0].toUpperCase() + p.slice(1) : null);
-const AGENTS = { claude: "Claude", codex: "Codex" };
+const AGENTS = AGENT_NAMES;
 // About how wide a text is, px, in the UI font at `size`.
 const textW = (s, size) => s.length * size * 0.56;
 // A color with its alpha multiplied: "#rrggbb" or "#rrggbbaa".
@@ -376,6 +376,7 @@ export default class Usage extends View {
       const snap = {
         v: SNAPSHOT_V, at: now, tz: data.tz, weeks, claims,
         codex: lx ? { at: lx.at, plan: lx.plan ?? null, primary: lx.primary ?? null, secondary: lx.secondary ?? null } : null,
+        others: data.others ?? [],
         ranges, year, projects, machines: status,
         blocked: data.blocked, docker: data.docker, hasTop: data.top.length > 0, recent: burn, took, folds: this.folds,
       };
@@ -608,7 +609,7 @@ export default class Usage extends View {
       if (!w || w.none) continue;
       const b = limitBlock(w.pct, w.end, WEEK_MS, now);
       if (!b) continue;
-      verdicts.push({ agent, level: b.level, ...verdict(AGENTS[agent], b, w.burst, now) });
+      verdicts.push({ agent, level: b.level, block: b, ...verdict(AGENTS[agent], b, w.burst, now) });
       rulers.push({ id: `${agent}-week`, agent, week: true, name: `${AGENTS[agent]} week`, plan: agent === "codex" ? plan(lx?.plan) : null, block: b, view: w });
     }
     // The shorter windows, when there is a reading of one.
@@ -622,9 +623,19 @@ export default class Usage extends View {
       const b = limitBlock(x.pct, x.resets, x.windowMinutes * 60_000, now);
       if (b) rulers.push({ id: `codex-${x.windowMinutes}`, agent: "codex", week: false, name: x.windowMinutes === 300 ? "Codex 5 hours" : `Codex ${dur(x.windowMinutes * 60_000)}`, plan: null, block: b, windowMs: x.windowMinutes * 60_000 });
     }
-    const weekly = rulers.filter((r) => r.week);
+    // Moshi's agents, and Claude's named windows: a ruler each, a verdict for each week. They have no chart
+    // (no `view`); a window of days is ruled by the day.
+    for (const w of otherWindows(s?.others)) {
+      const b = limitBlock(w.x.pct, w.x.resets, w.x.windowMs, now);
+      if (!b) continue;
+      if (w.weekly) verdicts.push({ agent: w.agent, level: b.level, block: b, ...verdict(w.name.replace(/ week$/, ""), b, null, now) });
+      rulers.push({ id: w.id, agent: w.agent, week: w.x.windowMs >= 86_400_000, name: w.name, plan: null, block: b, view: null, windowMs: w.x.windowMs });
+    }
+    // The headline has room for two: the two most in danger.
+    const said = byDanger(verdicts).slice(0, 2);
+    const weekly = rulers.filter((r) => r.week && r.view);
     const worst = byDanger(weekly)[0]?.agent ?? Object.keys(weeks)[0] ?? "claude";
-    this.memo = { key, verdicts, rulers, worst };
+    this.memo = { key, verdicts: said, rulers, worst };
     return this.memo;
   }
 

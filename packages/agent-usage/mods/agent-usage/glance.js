@@ -8,6 +8,8 @@
 // small `sh` (CODEX_READ) prints the last rate_limits lines of the newest Codex session file, and
 // without one the dialog's snapshot stands in. Every dashboard collection publishes its limits
 // to the widget. Its refresh button reads both agents immediately using the same light poll.
+// Every MOSHI_EVERY, and on that button, `collect.mjs --moshi` asks Moshi for every agent's limits in
+// the background (a few seconds); the limits step then reads what it kept with Claude's.
 //
 // Each agent has a row for its most urgent window. Hovering previews its forecast in the shared
 // footer. The rail keeps both icons and percentages, with the full reading on hover.
@@ -15,7 +17,7 @@
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { readTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, window as app } from "herdr";
-import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor } from "./limits.js";
+import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor, agentName } from "./limits.js";
 import { WEEK_MS } from "./pace.js";
 
 const CACHE = () => `${home()}/.claude/statusline/.usage-cache.json`;
@@ -27,6 +29,8 @@ const CODEX_SESSIONS = () => `${home()}/.codex/sessions`;
 const DASHBOARD_LIMITS = "agent-usage.limits";
 const TICK = 60_000;
 const CODEX_EVERY = 5 * 60_000;
+const MOSHI_EVERY = 5 * 60_000;
+const MOSHI_TIMEOUT = 40_000;
 // The newest Codex session file of the last two day folders (<year>/<month>/<day>), and the last
 // lines of its tail with a reading (codexLast picks the newest that is no copy). The folder is the
 // script's argument, never part of its text.
@@ -41,7 +45,10 @@ tail -c 524288 "$f" | grep '"rate_limits":{' | tail -n 8`;
 const MONO = () => settings()?.font_family ?? "JetBrains Mono";
 // The agents' own icons, in full color, from the app's home.
 export const ICON = { claude: "icons/claude.svg", codex: "icons/codex.svg" };
-export const agentIcon = (agent, size) => image(ICON[agent] ?? ICON.claude).w(size).h(size).flex_none();
+// An agent with no icon gets its initial.
+export const agentIcon = (agent, size) => ICON[agent] ? image(ICON[agent]).w(size).h(size).flex_none()
+  : div().size(size).flex_none().flex().items_center().justify_center().rounded(size / 4).bg(theme().hover)
+    .text_size(Math.round(size * 0.75)).font_semibold().text_color(theme().muted).child(agentName(agent).slice(0, 1).toUpperCase());
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -66,7 +73,7 @@ export function publishLimits(s) {
   if ((shared(DASHBOARD_LIMITS)?.at ?? 0) >= s.at) return;
   const w = s.weeks.claude;
   const claude = w?.at != null ? { at: w.at, pct: w.pct ?? null, resets: w.end ?? null, samples: w.samples ?? [], fiveHour: w.fiveHour ?? null } : null;
-  setShared(DASHBOARD_LIMITS, { at: s.at, claude, codex: snapshotCodex(s) });
+  setShared(DASHBOARD_LIMITS, { at: s.at, claude, codex: snapshotCodex(s), others: s.others ?? [] });
 }
 
 export default class Glance {
@@ -76,6 +83,9 @@ export default class Glance {
     this.codex = null;     // { week, short }: the session file's or the snapshot's, by codexPick
     this.codexKeep = { week: null, short: null }; // codexPick's held readings and resets, by kind
     this.codexAt = 0;
+    this.others = [];      // Moshi's agents (collect.mjs moshiOthers)
+    this.moshiAt = 0;
+    this.moshiBusy = false;
     this.dashboardAt = 0;
     this.pollId = 0;
     this.refreshing = false;
@@ -84,9 +94,23 @@ export default class Glance {
     this.shown = null;     // what render() draws: one forecast per agent with a reading
     if (checking()) return;
     cx.spawn(async (cx) => { await this.look(cx, true); });
+    this.askMoshi(cx);
     cx.timer.every(TICK, (cx) => {
       if (app()?.active === false) return;
       cx.spawn(async (cx) => this.look(cx, false));
+      this.askMoshi(cx);
+    });
+  }
+
+  // Moshi's answer comes in the background and is read by the next look.
+  askMoshi(cx, now = false) {
+    if (this.moshiBusy || (!now && Date.now() - this.moshiAt < MOSHI_EVERY)) return;
+    this.moshiBusy = true;
+    this.moshiAt = Date.now();
+    cx.spawn(async (cx) => {
+      try { await exec("node", [COLLECT(), "--moshi"], { timeout: MOSHI_TIMEOUT }); } catch {}
+      this.moshiBusy = false;
+      await this.look(cx, false);
     });
   }
 
@@ -96,6 +120,8 @@ export default class Glance {
     this.dashboardAt = update.at;
     this.reading = update.claude;
     this.codex = update.codex;
+    // A collection that began before Moshi's first answer has none: the poll's reading stands.
+    if (update.others?.length) this.others = update.others;
     this.codexAt = update.at;
     return this.updateShown(now);
   }
@@ -136,7 +162,7 @@ export default class Glance {
   }
 
   updateShown(now) {
-    const shown = widgetRows(this.reading, this.codex, now);
+    const shown = widgetRows(this.reading, this.codex, now, this.others);
     const sig = JSON.stringify(shown);
     if (sig === this.sig) return false;
     this.sig = sig;
@@ -149,7 +175,9 @@ export default class Glance {
   async readClaude() {
     try {
       const r = await exec("node", [COLLECT(), "--limits"], { timeout: LIMITS_TIMEOUT });
-      const c = r.code === 0 ? JSON.parse(r.stdout)?.limits?.claude : undefined;
+      const lim = r.code === 0 ? JSON.parse(r.stdout)?.limits : undefined;
+      if (Array.isArray(lim?.others)) this.others = lim.others;
+      const c = lim?.claude;
       if (c === null) return null;
       if (c && typeof c === "object") {
         const w = c.week;
@@ -204,7 +232,7 @@ export default class Glance {
     const b = div().id("usage-refresh").size(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.muted)
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        if (!this.refreshing) cx.spawn(async (cx) => this.look(cx, true, true));
+        if (!this.refreshing) { cx.spawn(async (cx) => this.look(cx, true, true)); this.askMoshi(cx, true); }
       });
     if (this.refreshing) return b.tooltip("Refreshing usage").child(svg("mods/workspace-chrome/spinner.svg").size(12).spin(900));
     return b.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground))
@@ -219,7 +247,7 @@ export default class Glance {
   }
 
   tip(x) {
-    return `${x.label}${x.weekly ? " week" : ""} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""}`;
+    return `${x.label === agentName(x.agent) || x.label.startsWith(`${agentName(x.agent)} `) ? "" : `${agentName(x.agent)} `}${x.label}${x.weekly ? " week" : ""} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""}`;
   }
 
   side(t, rows, width) {
@@ -241,15 +269,15 @@ export default class Glance {
       el.gap(5);
       for (const x of rows) {
         const row = h_flex().id(`usage-row-${x.agent}`).h(13).gap(width < 210 ? 4 : 8).items_center()
-          .when(width < 250, (d) => d.tooltip(this.tip(x)))
+          .tooltip(this.tip(x))
           .on_hover((over, cx) => {
             if (!over && this.hoverAgent !== x.agent) return;
             this.hoverAgent = over ? x.agent : null;
             cx.notify();
           });
-        row.child(h_flex().w(width < 210 ? 62 : 74).flex_none().gap(5).items_center()
+        row.child(h_flex().w(width < 210 ? 62 : width < 250 ? 74 : 96).flex_none().gap(5).items_center()
           .child(agentIcon(x.agent, 12))
-          .child(div().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
+          .child(div().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
           .child(div().flex_1().min_w(0).child(this.track(t, x, 4, 8)))
           .child(div().w(32).flex_none().text_right().font_family(mono).text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`));
         el.child(row);

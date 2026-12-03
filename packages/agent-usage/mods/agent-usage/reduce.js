@@ -119,6 +119,7 @@ export function prepare(docs, now) {
   const top = [];
   const recent = new Map();
   const docker = {};
+  const others = new Map(); // the newest reading of each agent Moshi reads (collect.mjs moshiOthers), any machine's
   let claude = null, codex = null, older = null, firstClaude = null, firstDay = null, tz = null, blocked = false;
   for (const { machine, doc } of docs) {
     if (!doc || !Array.isArray(doc.rows)) continue;
@@ -128,6 +129,9 @@ export function prepare(docs, now) {
     const lc = doc.limits?.claude, lx = doc.limits?.codex;
     if (lc && (!claude || lc.at > claude.at)) claude = lc;
     if (lx && (!codex || lx.at > codex.at)) codex = lx;
+    for (const o of Array.isArray(doc.limits?.others) ? doc.limits.others : []) {
+      if (!others.has(o.agent) || (o.at ?? 0) > (others.get(o.agent).at ?? 0)) others.set(o.agent, o);
+    }
     for (const r of doc.rows) {
       const p = project(machine, r.project ?? "");
       const dm = day(r.d);
@@ -197,7 +201,7 @@ export function prepare(docs, now) {
   top.sort((a, b) => b.tok - a.tok);
   // blocked: OrbStack's volumes did not answer on some machine (collector v1).
   return {
-    now, rows, sessions, projects: Object.fromEntries(projects), claude, codex, older, firstClaude, firstDay, tz, blocked,
+    now, rows, sessions, projects: Object.fromEntries(projects), claude, codex, others: [...others.values()], older, firstClaude, firstDay, tz, blocked,
     top, docker, hasRecent: docs.some(({ doc }) => Array.isArray(doc?.recent)),
     recent: [...recent.values()].sort((a, b) => b.tok60 - a.tok60 || b.n60 - a.n60 || (a.p < b.p ? -1 : a.p > b.p ? 1 : 0))
       .map((x) => ({ ...x, cost60: round2(x.cost60) })),

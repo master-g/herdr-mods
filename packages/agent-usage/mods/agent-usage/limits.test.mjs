@@ -138,6 +138,26 @@ test('each widget row speaks for its own most urgent window', () => {
   assert.deepEqual(L.widgetRows(null, { week: { pct: 70, resets: now } }, now), []);
 });
 
+test("Moshi's agents get a row each, their worst window of a known length, after Claude's and Codex's", () => {
+  const week = (pct) => ({ pct, resets, at: now });
+  const others = [
+    { agent: 'claude', at: now, windows: [{ name: 'Fable', pct: 100, resets, windowMs: WEEK_MS }] },
+    { agent: 'antigravity', at: now, windows: [
+      { name: 'Gemini', pct: 10, resets: now + 2 * H, windowMs: 5 * H },
+      { name: 'Gemini', pct: 90, resets: now + H, windowMs: 5 * H },
+      { name: 'MCP', pct: 50, resets, windowMs: null },
+    ] },
+    { agent: 'kimi', at: now - 7 * H, windows: [{ name: '', pct: 2, resets, windowMs: WEEK_MS }] },
+    { agent: 'zai', at: now, windows: [{ name: '', pct: 0, resets: null, windowMs: 5 * H }] },
+  ];
+  const rows = L.widgetRows(week(20), { week: week(5) }, now, others);
+  assert.deepEqual(rows.map((r) => [r.agent, r.label]), [['claude', 'Fable'], ['codex', 'Codex'], ['antigravity', 'Gemini 5h'], ['kimi', 'Kimi']]);
+  assert.equal(rows[0].rate, null);
+  assert.match(rows[3].words, /^as of /);
+  assert.equal(L.widgetForecast(L.widgetRows(week(20), { week: week(5) }, now, [others[3], { ...others[2], at: now }]), null).words, 'all will last');
+  assert.deepEqual(L.otherWindows(others).map((w) => w.name), ['Claude Fable week', 'Antigravity Gemini 5 hours', 'Antigravity Gemini 5 hours', 'Kimi week']);
+});
+
 test('the shared widget note previews either agent and restores its default on exit', () => {
   const week = (pct) => ({ pct, resets, at: now });
   const dry = L.widgetRows(week(100), { week: week(20) }, now);
