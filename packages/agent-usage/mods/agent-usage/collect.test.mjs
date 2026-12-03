@@ -1,3 +1,4 @@
+// Changed in herdr-mods (github.com/master-g/herdr-mods) from herdr-powertools a611f0b: see NOTICE.
 // node --test collect.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

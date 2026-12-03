@@ -1,0 +1,57 @@
+# herdr-mods
+
+Mods and a layout for [Herdr App](https://herdr.dev).
+
+![The sidebar widget](docs/widget.png)
+
+## What's here
+
+**`agent-usage`**: a fork of [herdr-powertools](https://github.com/stefanoginella/herdr-powertools)' Agent Usage
+(commit a611f0b), which shows only Claude's and Codex's limits. This one also shows every agent
+[Moshi](https://getmoshi.app) reads: Grok, Antigravity (its Gemini and Claude+GPT pools), Kimi, Z.ai, and Claude's
+named windows such as Fable.
+
+- The sidebar widget has a row for each agent, for its most urgent window. The dialog has a ruler for each window, and
+  a forecast for each week; its headline says the two most at risk.
+- `collect.mjs --moshi` runs `moshi usage` at most once a minute and keeps each agent, when Moshi read it, and each
+  window's percentage and reset in `~/.local/state/herdr-usage/moshi.json`. It never passes `--sync`. The widget asks
+  every 5 minutes and on its refresh button.
+- Without a Claude statusline file (`~/.claude/statusline/.usage-cache.json`), Claude's week comes from Moshi, with its
+  chart and history.
+- Right-click a widget row or a dialog ruler to hide that agent's limits; the dialog's Hidden line shows it again. The
+  list is `hidden.json` in the mod's folder. Token history and costs are still Claude's and Codex's only.
+- Icons are Herdr's own. An agent without one (Z.ai) shows its initial.
+
+**`layouts/personal.json`**: Herdr's `main` layout (0.1.18) with Git Panel in the Changes panel and Agent Usage's widget
+at the top of the sidebar.
+
+## Install
+
+```sh
+git clone https://github.com/master-g/herdr-mods.git ~/github/herdr-mods
+~/github/herdr-mods/install.sh
+herdr-app do layout.switch '{"name":"personal"}'
+```
+
+`install.sh` links each mod folder into `~/.config/herdr-app/mods/` and each layout into `layouts/`. It also clones
+herdr-powertools at a pinned commit into `~/.local/share/herdr-mods/` and links its `git-panel` and `git-diff`, which the
+layout uses. It replaces only links, never a real file or folder, and changes nothing if one is in the way. Run it again
+after a pull.
+
+Needs Herdr App, git and Node 18+. Moshi's `moshi` CLI (moshi-hook) is optional: without it Agent Usage shows Claude
+(from a statusline file) and Codex, as upstream does. `MOSHI_BIN` names a `moshi` outside `/opt/homebrew/bin`,
+`/usr/local/bin` and `~/.local/bin`.
+
+## Working on it
+
+- Herdr doesn't notice edits made through a linked folder. To load them, move the link out of `mods/` for a few seconds
+  and back: `mv ~/.config/herdr-app/mods/agent-usage /tmp/ && sleep 3 && mv /tmp/agent-usage ~/.config/herdr-app/mods/`.
+- Tests: `cd packages/agent-usage/mods/agent-usage && node --test *.test.mjs`. Check a mod with
+  `herdr-app check ~/.config/herdr-app/mods/agent-usage`.
+- Taking a newer upstream: diff upstream's `packages/agent-usage` from a611f0b to the new commit and carry it over. Our
+  changes are the Moshi section of `collect.mjs`, `otherWindows` and `widgetRows` in `limits.js`, `askMoshi` and
+  `hidden` in `glance.js`, `reading()` and `hiddenLine()` in `main.js`, and `others` in `reduce.js`'s `prepare`.
+
+## License
+
+Apache License 2.0. Agent Usage and the layout are derived from Apache-2.0 work; see [NOTICE](NOTICE).

@@ -1,3 +1,4 @@
+// Changed in herdr-mods (github.com/master-g/herdr-mods) from herdr-powertools a611f0b: see NOTICE.
 // What the dashboard shows, worked out from the collectors' documents. Nothing in it touches the
 // app, so it runs under node: test a change to it there (reduce.test.mjs), against a real
 // collect.mjs answer.

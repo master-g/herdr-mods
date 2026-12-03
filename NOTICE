@@ -1,0 +1,21 @@
+herdr-mods
+Copyright 2026 master-g
+
+This repository includes files derived from Herdr Power Tools
+(https://github.com/stefanoginella/herdr-powertools, Copyright 2026 Stefano
+Ginella), which is licensed under the Apache License, Version 2.0:
+
+- packages/agent-usage/mods/agent-usage is a modified copy of its `agent-usage`
+  mod (commit a611f0b). It adds the limits of every agent Moshi reads (Grok,
+  Antigravity, Kimi, Z.ai, Claude's named windows, and Claude's week when there
+  is no statusline file), Herdr's icons for them, and hiding agents. The changed
+  files carry a notice on their first line: collect.mjs, collect.test.mjs,
+  glance.js, limits.js, limits.test.mjs, main.js and reduce.js. hidden.json is
+  new. The other files are unmodified.
+
+It also includes a file derived from Herdr (https://herdr.dev), which is
+licensed under the Apache License, Version 2.0:
+
+- layouts/personal.json is a modified copy of Herdr's `main` layout (version
+  0.1.18). Its Changes block shows `git-panel` instead of `changes`, and its
+  sidebar has an `agent-usage` block under the brand.

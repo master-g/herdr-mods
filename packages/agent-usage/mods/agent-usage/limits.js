@@ -1,3 +1,4 @@
+// Changed in herdr-mods (github.com/master-g/herdr-mods) from herdr-powertools a611f0b: see NOTICE.
 // A limit reading as words and as a block: the dialog's verdict and limits column, and the sidebar
 // widget say it this way. Nothing in it touches the app, so it runs under
 // node (limits.test.mjs).

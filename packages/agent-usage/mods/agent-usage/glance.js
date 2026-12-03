@@ -1,3 +1,4 @@
+// Changed in herdr-mods (github.com/master-g/herdr-mods) from herdr-powertools a611f0b: see NOTICE.
 // The glance of the limits: the sidebar widget (props `{ role: "side" }`). A click on it opens
 // the dialog.
 //

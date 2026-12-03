@@ -1,3 +1,4 @@
+// Changed in herdr-mods (github.com/master-g/herdr-mods) from herdr-powertools a611f0b: see NOTICE.
 // collect.mjs: token usage of Claude Code and Codex on this machine, as one JSON document.
 //
 //   node collect.mjs [flags]
