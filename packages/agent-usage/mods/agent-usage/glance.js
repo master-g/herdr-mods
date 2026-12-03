@@ -44,9 +44,12 @@ f=$(ls -1t "$@" | head -n 1)
 tail -c 524288 "$f" | grep '"rate_limits":{' | tail -n 8`;
 const MONO = () => settings()?.font_family ?? "JetBrains Mono";
 // The agents' own icons, in full color, from the app's home.
-export const ICON = { claude: "icons/claude.svg", codex: "icons/codex.svg" };
+// Herdr's own icons (<app>/icons). A one-color one (currentColor) is drawn in the text's color.
+export const ICON = { claude: "icons/claude.svg", codex: "icons/codex.svg", antigravity: "icons/antigravity.svg", kimi: "icons/kimi.svg" };
+const MONO_ICON = { grok: "icons/grok.svg" };
 // An agent with no icon gets its initial.
-export const agentIcon = (agent, size) => ICON[agent] ? image(ICON[agent]).w(size).h(size).flex_none()
+export const agentIcon = (agent, size) => MONO_ICON[agent] ? svg(MONO_ICON[agent]).size(size).flex_none().text_color(theme().foreground)
+  : ICON[agent] ? image(ICON[agent]).w(size).h(size).flex_none()
   : div().size(size).flex_none().flex().items_center().justify_center().rounded(size / 4).bg(theme().hover)
     .text_size(Math.round(size * 0.75)).font_semibold().text_color(theme().muted).child(agentName(agent).slice(0, 1).toUpperCase());
 
