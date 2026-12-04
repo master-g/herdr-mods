@@ -76,11 +76,18 @@ function snapshotCodex(s) {
 }
 
 // The agents whose limits aren't shown or weighed: `hidden.json` in this mod's folder (in archdotfiles, so in
-// git). A right click on a widget row or a dialog ruler hides its agent; the dialog's Hidden line shows it again.
+// git). An entry is an agent ("kimi") or one of its pools ("antigravity:Claude+GPT"). A right click on a widget
+// row hides its agent, on a dialog ruler its pool or agent; the dialog's Hidden line shows it again.
 // Kept in shared state too, so the widget and the dialog agree.
 const HIDDEN = () => `${appHome()}/mods/agent-usage/hidden.json`;
 const HIDDEN_KEY = "agent-usage.hidden";
 export const hidden = () => { const v = shared(HIDDEN_KEY); return Array.isArray(v) ? v : []; };
+export const hiddenPool = (entry) => { const i = entry.indexOf(":"); return i < 0 ? [entry, null] : [entry.slice(0, i), entry.slice(i + 1)]; };
+export const hiddenName = (entry) => { const [a, p] = hiddenPool(entry); return p ? `${agentName(a)} ${p}` : agentName(a); };
+// Moshi's agents less the hidden ones and their hidden pools.
+export const shownOthers = (others, h = hidden()) => (Array.isArray(others) ? others : []).filter((o) => !h.includes(o.agent))
+  .map((o) => ({ ...o, windows: (o.windows ?? []).filter((w) => !w.name || !h.includes(`${o.agent}:${w.name}`)) }))
+  .filter((o) => o.windows.length);
 export async function loadHidden() {
   let list = [];
   try { const v = JSON.parse(await readTextFile(HIDDEN()) ?? "[]"); if (Array.isArray(v)) list = v.filter((x) => typeof x === "string"); } catch {}
@@ -94,7 +101,7 @@ export function setHidden(agent, hide) {
   const text = `${JSON.stringify(list)}\n`;
   readTextFile(HIDDEN()).catch(() => null).then((now) => writeTextFile(HIDDEN(), text, now ?? null))
     .catch((e) => notify({ title: "Agent usage", body: `hidden.json not written: ${e?.message ?? e}`, level: "error" }));
-  if (hide) notify({ title: "Agent usage", body: `${agentName(agent)} hidden. The usage dialog's Hidden line shows it again.`, level: "info" });
+  if (hide) notify({ title: "Agent usage", body: `${hiddenName(agent)} hidden. The usage dialog's Hidden line shows it again.`, level: "info" });
 }
 
 export function publishLimits(s) {
@@ -193,7 +200,7 @@ export default class Glance {
     const h = hidden();
     this.hiddenSig = h.join();
     const shown = widgetRows(h.includes("claude") ? null : this.reading, h.includes("codex") ? null : this.codex, now,
-      this.others.filter((o) => !h.includes(o.agent)));
+      shownOthers(this.others, h));
     const sig = JSON.stringify(shown);
     if (sig === this.sig) return false;
     this.sig = sig;

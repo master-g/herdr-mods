@@ -34,7 +34,7 @@ import { exec, readTextFile, writeTextFile, home, appHome, checking, machines, s
 import { prepare, weekView, rangeView, yearView, burning, tokens, weekSpan, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, YEAR_WEEKS, COLORS, TOP, shiftDay } from "./reduce.js";
 import { HOUR_MS, localMidnight, nextLocalMidnight, usableStart, WEEK_MS, evenAt } from "./pace.js";
 import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, shortWhen as whenShort, AGENT_NAMES, otherWindows } from "./limits.js";
-import Glance, { agentIcon, poolIcon, publishLimits, hidden, setHidden, loadHidden } from "./glance.js";
+import Glance, { agentIcon, poolIcon, publishLimits, hidden, setHidden, loadHidden, hiddenPool, hiddenName, shownOthers } from "./glance.js";
 import * as alias from "./alias.js";
 
 const HERE = () => `${appHome()}/mods/agent-usage`;
@@ -628,7 +628,7 @@ export default class Usage extends View {
     }
     // Moshi's agents, and Claude's named windows: a ruler each, a verdict for each week. They have no chart
     // (no `view`); a window of days is ruled by the day.
-    for (const w of otherWindows(s?.others).filter((x) => !h.includes(x.agent))) {
+    for (const w of otherWindows(shownOthers(s?.others, h))) {
       const b = limitBlock(w.x.pct, w.x.resets, w.x.windowMs, now);
       if (!b) continue;
       if (w.weekly) verdicts.push({ agent: w.agent, level: b.level, block: b, ...verdict(w.name.replace(/ week$/, ""), b, null, now) });
@@ -728,7 +728,7 @@ export default class Usage extends View {
     return el.child(this.hiddenLine(t));
   }
 
-  // The hidden agents (glance.js hidden), each a press from showing again. Nothing when none is.
+  // The hidden agents and pools (glance.js hidden), each a press from showing again. Nothing when none is.
   hiddenLine(t) {
     const h = hidden();
     if (!h.length) return div();
@@ -737,7 +737,7 @@ export default class Usage extends View {
       .children(h.map((a) => h_flex().id(`usage-unhide-${a}`).gap(5).px(6).h(20).items_center().rounded(4).cursor_pointer()
         .hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip("Show again")
         .on_click((_e, cx) => { setHidden(a, false); cx.notify(); })
-        .child(agentIcon(a, 12)).child(div().child(AGENTS[a] ?? a))));
+        .child(agentIcon(poolIcon(...hiddenPool(a)), 12)).child(div().child(hiddenName(a)))));
   }
 
   // One limit: its name and where it stands; the bar (what each project ate, what this pace will
@@ -777,7 +777,7 @@ export default class Usage extends View {
     row1.child(div().text_size(BODY).text_color(dim ? t.dim : t.muted).child(out ? `until ${whenShort(b.resets, now)}` : `resets ${whenShort(b.resets, now)}`));
     const el = v_flex().id(`usage-ruler-${r.id}`).flex_none().cursor_pointer()
       .on_click((_e, cx) => { this.focus = r.agent; cx.notify(); })
-      .on_mouse_down("right", (_e, cx) => { setHidden(r.agent, true); cx.notify(); })
+      .on_mouse_down("right", (_e, cx) => { setHidden(r.pool ? `${r.agent}:${r.pool}` : r.agent, true); cx.notify(); })
       .child(row1);
     if (!W) return el.child(div().h(BAR_H + TICKS_H));
     // Row 2: the bar.

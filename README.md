@@ -18,8 +18,9 @@ named windows such as Fable.
   every 5 minutes and on its refresh button.
 - Without a Claude statusline file (`~/.claude/statusline/.usage-cache.json`), Claude's week comes from Moshi, with its
   chart and history.
-- Right-click a widget row or a dialog ruler to hide that agent's limits; the dialog's Hidden line shows it again. The
-  list is `hidden.json` in the mod's folder. Token history and costs are still Claude's and Codex's only.
+- Right-click a widget row to hide that agent's limits, or a dialog ruler to hide its pool's (Antigravity's
+  Claude+GPT) or its agent's; the dialog's Hidden line shows it again. The list is `hidden.json` in the mod's folder:
+  `"kimi"` hides an agent, `"antigravity:Claude+GPT"` one of its pools. Token history and costs are still Claude's and Codex's only.
 - Icons are Herdr's own. An agent without one (Z.ai) shows its initial.
 
 **`layouts/personal.json`**: Herdr's `main` layout (0.1.18) with Git Panel in the Changes panel and Agent Usage's widget
