@@ -5,18 +5,7 @@
 // ponytail: only the key is guarded; the tab bar's ×, menus and the picker call tab.close directly.
 import { View, div } from "gpui-kit";
 import { focused, panes, spaces, run, openOverlay, closeOverlay, props, hc, exec } from "herdr";
-import { busy, what, jobs } from "./busy.js";
-
-// A shell's children, from its pid. When that can't be read (another machine, hc failing), the shell
-// counts as busy: asking once too often beats ending someone's job.
-async function background(terminal, on) {
-  try {
-    const { pid } = JSON.parse((await hc(["get", terminal, "--json"])).stdout);
-    return jobs((await exec("pgrep", ["-lP", String(pid)], { on })).stdout);
-  } catch {
-    return ["a shell whose background jobs couldn't be checked"];
-  }
-}
+import { busy, what, background } from "./busy.js";
 
 export default class CloseGuard extends View {
   init(_props, cx) {
@@ -28,7 +17,7 @@ export default class CloseGuard extends View {
     const mine = panes().filter((p) => p.tab === id);
     cx.spawn(async () => {
       const running = busy(mine).map(what);
-      for (const p of mine.filter((p) => p.terminal && p.program.shell)) running.push(...(await background(p.terminal, space?.machine ?? null)));
+      for (const p of mine.filter((p) => p.terminal && p.program.shell)) running.push(...(await background(p.terminal, space?.machine ?? null, { hc, exec })));
       // Without confirmed, Herdr still asks before the space's last tab closes the space.
       if (!running.length) run("tab.close", { id });
       else {
