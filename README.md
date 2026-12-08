@@ -23,6 +23,11 @@ named windows such as Fable.
   `"kimi"` hides an agent, `"antigravity:Claude+GPT"` one of its pools. Token history and costs are still Claude's and Codex's only.
 - Icons are Herdr's own. An agent without one (Z.ai) shows its initial.
 
+**`close-guard`**: Cmd+W (`"cmd-w": "mod.open:close-guard"` in `keys.json`) closes the shown tab at once, unless it
+has an agent (in any status: an idle one may still have work or background tasks), a terminal running something other
+than the shell, or a shell with background jobs (its child processes). Then Herdr's confirm dialog lists what's running.
+Only the key is guarded: the tab bar's ×, menus and the picker close without asking.
+
 **`layouts/personal.json`**: Herdr's `main` layout (0.1.18) with Git Panel in the Changes panel and Agent Usage's widget
 at the top of the sidebar.
 
