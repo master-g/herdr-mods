@@ -244,8 +244,20 @@ export function short(b, now) {
 export const AGENT_NAMES = { claude: "Claude", codex: "Codex", grok: "Grok", antigravity: "Antigravity", zai: "Z.ai", kimi: "Kimi" };
 export const agentName = (agent) => AGENT_NAMES[agent] ?? agent;
 
+// An entry of the hidden list (glance.js hidden): an agent ("kimi"), one of its pools ("antigravity:Claude+GPT"),
+// or one window of either, by its length ("claude@5h", "antigravity:Gemini@5h").
+export const hiddenEntry = (agent, pool = null, windowMs = null) => `${agent}${pool ? `:${pool}` : ""}${windowMs ? `@${dur(windowMs)}` : ""}`;
+export function parseHidden(entry) {
+  const at = entry.lastIndexOf("@"), head = at < 0 ? entry : entry.slice(0, at), i = head.indexOf(":");
+  return { agent: i < 0 ? head : head.slice(0, i), pool: i < 0 ? null : head.slice(i + 1), win: at < 0 ? null : entry.slice(at + 1) };
+}
+export const hiddenName = (entry) => { const { agent, pool, win } = parseHidden(entry); return [agentName(agent), pool, win].filter(Boolean).join(" "); };
+// Whether a window is hidden: by its agent, its pool or itself.
+export const isHidden = (h, agent, pool, windowMs) => h.includes(agent) || Boolean(pool && h.includes(hiddenEntry(agent, pool)))
+  || Boolean(windowMs && h.includes(hiddenEntry(agent, pool, windowMs)));
+
 // The windows Moshi read that a forecast can be made of (collect.mjs moshiOthers): those of a known length.
-// `short`: the sidebar's label, the pool's name or the agent's ("Gemini 5h", "Kimi"); `name`: the dialog's.
+// `short`: the sidebar's label, the agent's name, or Claude's window's ("Antigravity 5h", "Fable"); `name`: the dialog's.
 export function otherWindows(others) {
   const out = [];
   for (const o of Array.isArray(others) ? others : []) {
@@ -254,7 +266,7 @@ export function otherWindows(others) {
       const weekly = w.windowMs === WEEK_MS;
       const len = weekly ? "" : ` ${w.windowMs === 5 * HOUR_MS ? "5 hours" : dur(w.windowMs)}`;
       out.push({ id: `${o.agent}-${i}`, agent: o.agent, at: o.at ?? null, x: w, weekly,
-        short: `${w.name || agentName(o.agent)}${weekly ? "" : ` ${dur(w.windowMs)}`}`,
+        short: `${o.agent === "claude" && w.name ? w.name : agentName(o.agent)}${weekly ? "" : ` ${dur(w.windowMs)}`}`,
         name: `${agentName(o.agent)}${w.name ? ` ${w.name}` : ""}${weekly ? " week" : len}` });
     });
   }
@@ -262,13 +274,13 @@ export function otherWindows(others) {
 }
 
 // One forecast per agent in sidebar order (Claude, Codex, then Moshi's). Each speaks for that agent's most
-// urgent window. A reading over six hours old is said as such.
-export function widgetRows(claude, codex, now, others = []) {
+// urgent window. A reading over six hours old is said as such. `skip(agent, pool, windowMs)`: a hidden window.
+export function widgetRows(claude, codex, now, others = [], skip = () => false) {
   const at = { claude: claude?.at ?? null };
   const blocks = [];
   const add = (agent, label, x, windowMs, own, pool = null) => {
-    const b = x ? limitBlock(x.pct, x.resets, windowMs, now) : null;
-    if (b) blocks.push({ agent, label, weekly: windowMs === WEEK_MS, b, own, pool });
+    const b = x && !skip(agent, pool, windowMs) ? limitBlock(x.pct, x.resets, windowMs, now) : null;
+    if (b) blocks.push({ agent, label, weekly: windowMs === WEEK_MS, windowMs, b, own, pool });
   };
   add("claude", "Claude", claude, WEEK_MS, true);
   add("claude", "Claude 5h", claude?.fiveHour, 5 * HOUR_MS, false);
@@ -285,14 +297,14 @@ export function widgetRows(claude, codex, now, others = []) {
   for (const agent of order) {
     const worst = ranked.find((x) => x.agent === agent);
     if (!worst) continue;
-    const { label, weekly, b, own, pool } = worst;
+    const { label, weekly, windowMs, b, own, pool } = worst;
     const t = at[agent];
     const stale = t != null && now - t > 6 * HOUR_MS;
     const reading = agent === "claude" ? claude : codex?.week;
     // The burn is of Claude's and Codex's own weeks only, the readings with samples.
     const bu = own && weekly && !stale ? burn(reading, reading.at ?? now, now) : null;
     const words = stale ? `as of ${WEEKDAYS[new Date(t).getDay()]} ${clock(t)}` : short(b, now);
-    rows.push({ agent, pool, label, weekly, primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
+    rows.push({ agent, pool, label, weekly, windowMs, primary: worst === ranked[0], pct: Math.round(b.pct), even: Math.round(b.even * 2) / 2,
       level: b.level, old: stale, words, rate: bu ? `${formatRate(bu.perHour)}%/h` : null });
   }
   return rows;

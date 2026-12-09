@@ -1,5 +1,5 @@
 // Changed in herdr-mods (github.com/master-g/herdr-mods) from herdr-powertools a611f0b: see NOTICE.
-// collect.mjs: token usage of Claude Code and Codex on this machine, as one JSON document.
+// collect.mjs: token usage of Claude Code, Codex and Antigravity (agy) on this machine, as one JSON document.
 //
 //   node collect.mjs [flags]
 //   node --input-type=module -e "$(cat collect.mjs)" -- [flags]
@@ -23,9 +23,10 @@
 // The document (v3):
 //   rows      one per local day (and hour, for the last HOURLY_DAYS), agent, place, project, model
 //             and subagent flag: replies (n), tokens (in: uncached input, out, cr: cache read, cw:
-//             cache write) and cost in USD. Claude's cost is Claude Code's own; Codex's is an
-//             estimate from CODEX_PRICES (est: true), worked out when the document is printed, so
-//             a new price table re-prices the past. A model with no price has cost null.
+//             cache write) and cost in USD. Claude's cost is Claude Code's own; Codex's and
+//             Antigravity's are estimates from CODEX_PRICES and AGY_PRICES (est: true), worked out
+//             when the document is printed, so a new price table re-prices the past. A model with no
+//             price has cost null.
 //   sessions  sessions a day, per project
 //   limits    claude: the statusline's reading as believed (claudeStep), its trail, its restarts
 //             (resets of the limit inside the window) and earlier weeks; codex: the newest
@@ -33,7 +34,7 @@
 //             hourly trail, recent samples and its restarts (week: { pct, resets, trail, samples, restarts },
 //             codexTrail) and the earlier weeks' peaks (weeks); others: what moshi.json read of every other
 //             agent, and Claude's named windows: [{ agent, at, windows: [{ name, pct, resets, windowMs }] }]
-//   top       the TOP_MOST biggest sessions by tokens of the last TOP_DAYS, both agents
+//   top       the TOP_MOST biggest sessions by tokens of the last TOP_DAYS, every agent
 //   recent    what each project spent in the last 60 and 15 minutes (replies, tokens, cost)
 //   older     Claude Code's own daily counts from before the first transcript
 //   punch, punchDays, took
@@ -42,6 +43,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const V = 3; // the document
 const STATE_V = 1; // history.json and limits.json
@@ -98,9 +100,27 @@ const CODEX_PRICES = {
   // No public price. An assumption, by the owner's choice: priced as gpt-5.6-luna.
   'codex-auto-review': [0.20, 0.02, 1.20, 0.25],
 };
-// The estimate for tokens { in (uncached), out, cr (cached), cw } of a model, or null.
-function codexCost(model, t) {
-  const p = Object.prototype.hasOwnProperty.call(CODEX_PRICES, model) ? CODEX_PRICES[model] : null;
+// Antigravity's generations are priced at the API prices of their models, USD per 1M tokens, the same
+// columns. Fetched 2026-12-09, standard paid tier: Gemini from ai.google.dev/gemini-api/docs/pricing,
+// whose output price includes thinking tokens (agy's output does too); Claude from
+// platform.claude.com/docs/en/about-claude/pricing. Gemini 4 caches implicitly, with no write or
+// storage price: its cache-write column is null (agy has never reported a cache write). agy's
+// model ids are matched by their display names: gemini-4-hydrogen-tiered-* shows as "Gemini 4
+// Hydrogen", gemini-3.8-flash-n as "Gemini 3.8 Flash"; -medium is Claude's effort.
+const AGY_PRICES = {
+  'gemini-4-neon': [3.00, 0.15, 15.00, null],
+  'gemini-4-hydrogen-tiered-xhigh': [1.50, 0.075, 7.50, null],
+  'gemini-4-hydrogen-tiered-high': [1.50, 0.075, 7.50, null],
+  'gemini-3.8-flash-n': [0.75, 0.075, 3.75, null], // until 2026-12-31; from 2027-01-01 [1.50, 0.15, 7.50, null]
+  'gemini-3.5-flash-lite': [0.30, 0.03, 2.50, null],
+  'claude-opus-5-5-medium': [4.00, 0.20, 20.00, 5.00],
+};
+const PRICES = { codex: CODEX_PRICES, antigravity: AGY_PRICES };
+// The estimate for tokens { in (uncached), out, cr (cached), cw } of an agent's model, or null (Claude
+// Code counts its own cost; a model not listed has no price).
+function estCost(agent, model, t) {
+  const table = PRICES[agent];
+  const p = table && Object.prototype.hasOwnProperty.call(table, model) ? table[model] : null;
   if (!p) return null;
   return ((t.in || 0) * p[0] + (t.cr || 0) * p[1] + (t.out || 0) * p[2] + (t.cw || 0) * (p[3] ?? p[0])) / 1e6;
 }
@@ -334,6 +354,121 @@ function findSources(home) {
     for (const f of s.files) { try { s.bytes += fs.statSync(f).size; } catch {} }
   }
   return src;
+}
+
+// ---------------------------------------------------------------- Antigravity (agy)
+//
+// agy keeps each conversation in a SQLite file of its own, ~/.gemini/antigravity-cli/conversations/<id>.db
+// (WAL: its newest writes are in <id>.db-wal until a checkpoint). Its blobs are protobuf with no
+// public schema. These fields were observed in agy 1.5.26 (2026-12-09); if agy changes them its
+// rows go wrong or missing, never the others':
+//   gen_metadata.data   1: one generation: 4 usage { 2 uncached input, 3 output (thinking in it),
+//                       5 cache read; 4 taken for cache write, never seen set }, 19 model id,
+//                       20 { 1 key, 2 value } pairs
+//                       (last_step_index: the step it made; root_cascade_id: the conversation a
+//                       sub-agent's belongs to)
+//   steps.metadata      1: when the step was made { 1 seconds, 2 nanos }
+//   trajectory_metadata_blob.data   7: the workspace, a file:// URI
+// A sub-agent's conversation is a file of its own, and repeats none of its parent's generations.
+// Read with node:sqlite (Node 22.13+, or 22.5+ with --experimental-sqlite); without it agy is left
+// out. A read-only open of a WAL file leaves an empty -wal and -shm beside it, so a file whose -wal
+// is missing or empty (agy isn't writing it) is opened immutable, which leaves nothing (seen on
+// Node 26). Its rows are priced at its models' API prices (AGY_PRICES), an estimate like Codex's.
+
+// The fields of a protobuf message: Map(field -> [value]), a varint as a number, a length-delimited
+// field as a Buffer. A cut message gives the fields before the cut.
+function pbFields(b) {
+  const o = new Map();
+  let i = 0;
+  const varint = () => {
+    let r = 0, s = 1, c;
+    do { if (i >= b.length) throw new RangeError('cut'); c = b[i++]; r += (c & 127) * s; s *= 128; } while (c >= 128);
+    return r;
+  };
+  try {
+    while (i < b.length) {
+      const k = varint(), t = k % 8;
+      let x;
+      if (t === 0) x = varint();
+      else if (t === 2) { const n = varint(); x = b.subarray(i, i + n); i += n; }
+      else if (t === 1 || t === 5) { i += t === 1 ? 8 : 4; continue; }
+      else break;
+      const f = Math.floor(k / 8);
+      if (!o.has(f)) o.set(f, []);
+      o.get(f).push(x);
+    }
+  } catch {}
+  return o;
+}
+const pbOne = (m, f) => m.get(f)?.[0];
+const pbNum = (m, f) => (typeof pbOne(m, f) === 'number' ? pbOne(m, f) : 0);
+const pbStr = (m, f) => (Buffer.isBuffer(pbOne(m, f)) ? pbOne(m, f).toString('utf8') : '');
+const asBuf = (u) => (u ? Buffer.from(u.buffer, u.byteOffset, u.byteLength) : Buffer.alloc(0));
+
+// Every conversation's generations: { convs: [{ id, root, cwd, title, gens: [{ ts, model, sub, in, out, cr, cw }] }], files, bytes }.
+async function readAntigravity(home) {
+  const out = { convs: [], files: [], bytes: 0 };
+  const base = path.join(home, '.gemini', 'antigravity-cli');
+  const dir = path.join(base, 'conversations');
+  if (!isDir(dir)) return out;
+  const sqlite = await import('node:sqlite').catch(() => null);
+  if (!sqlite) return out;
+  const open = (f) => {
+    let live = false;
+    try { live = fs.statSync(f + '-wal').size > 0; } catch {}
+    return new sqlite.DatabaseSync(live ? f : `${pathToFileURL(f).href}?immutable=1`, { readOnly: true });
+  };
+  const titles = new Map();
+  try {
+    const db = open(path.join(base, 'conversation_summaries.db'));
+    try { for (const r of db.prepare('SELECT conversation_id AS id, title FROM conversation_summaries').iterate()) if (r.title) titles.set(r.id, r.title); } finally { db.close(); }
+  } catch {}
+  for (const name of fs.readdirSync(dir).sort()) {
+    if (!name.endsWith('.db')) continue;
+    const file = path.join(dir, name);
+    const id = name.slice(0, -3);
+    let db = null;
+    try {
+      db = open(file);
+      const meta = db.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get();
+      const ws = meta ? pbStr(pbFields(asBuf(meta.data)), 7) : '';
+      let cwd = null;
+      try { if (ws.startsWith('file://')) cwd = fileURLToPath(ws); } catch {}
+      // A generation's time is its step's, the first field of the step's metadata: only those steps
+      // are looked up (the table holds every step's payload), and only their first bytes.
+      const step = db.prepare('SELECT substr(metadata, 1, 24) AS m FROM steps WHERE idx = ?');
+      const at = (i) => {
+        const r = Number.isInteger(i) ? step.get(i) : null;
+        const t = r ? pbOne(pbFields(asBuf(r.m)), 1) : null;
+        if (!Buffer.isBuffer(t)) return null;
+        const q = pbFields(t);
+        return pbNum(q, 1) * 1000 + Math.floor(pbNum(q, 2) / 1e6);
+      };
+      let root = id;
+      const gens = [];
+      for (const r of db.prepare('SELECT data FROM gen_metadata ORDER BY idx').iterate()) {
+        const one = pbOne(pbFields(asBuf(r.data)), 1);
+        if (!Buffer.isBuffer(one)) continue;
+        const g = pbFields(one);
+        const kv = new Map((g.get(20) ?? []).filter(Buffer.isBuffer).map((e) => { const p = pbFields(e); return [pbStr(p, 1), pbStr(p, 2)]; }));
+        if (kv.get('root_cascade_id')) root = kv.get('root_cascade_id');
+        const ts = at(Number(kv.get('last_step_index') ?? NaN));
+        const u = pbOne(g, 4);
+        if (!ts || !Buffer.isBuffer(u)) continue;
+        const x = pbFields(u);
+        gens.push({ ts, model: pbStr(g, 19) || 'unknown', in: pbNum(x, 2), out: pbNum(x, 3), cr: pbNum(x, 5), cw: pbNum(x, 4) });
+      }
+      for (const m of gens) m.sub = root !== id;
+      out.convs.push({ id, root, cwd, title: titles.get(root) ?? null, gens });
+      out.files.push(file);
+      for (const f of [file, file + '-wal']) { try { out.bytes += fs.statSync(f).size; } catch {} }
+    } catch {
+      // a file agy is creating, or of another layout: left out
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- dev containers, through docker
@@ -680,6 +815,7 @@ class Collector {
     this.lines = 0;
     this.claude = new Map(); // file -> state
     this.codex = new Map();
+    this.agy = []; // Antigravity's conversations (readAntigravity)
     this.heads = new Map(); // file -> its first cwd, for files that are not on this disk
   }
 
@@ -971,6 +1107,7 @@ function finish(col, sources, home, now) {
     st.raw = cwd || '/';
     if (cwd && st.src.where === 'host') raws.push({ path: cwd, where: st.src.where });
   }
+  for (const c of col.agy) if (c.cwd) raws.push({ path: c.cwd, where: 'host' });
 
   const mapProject = projectMapper(raws, wt);
 
@@ -1007,10 +1144,10 @@ function finish(col, sources, home, now) {
     if (m.ts > now - RECENT_MS && m.ts <= now + RECENT_SHORT_MS) {
       const k = JSON.stringify([base.agent, base.where, base.box, base.project]);
       let x = recent.get(k);
-      if (!x) { x = { agent: base.agent, where: base.where, box: base.box, project: base.project, cost15: 0, cost60: 0, n15: 0, n60: 0, tok60: 0, last: 0, ...(base.agent === 'codex' ? { est: true } : {}) }; recent.set(k, x); }
+      if (!x) { x = { agent: base.agent, where: base.where, box: base.box, project: base.project, cost15: 0, cost60: 0, n15: 0, n60: 0, tok60: 0, last: 0, ...(PRICES[base.agent] ? { est: true } : {}) }; recent.set(k, x); }
       const n = m.count ?? 1;
-      // Codex's rows are priced when the document is printed; its recent cost is priced here.
-      const rc = cost ?? (base.agent === 'codex' ? codexCost(m.model, m) : null);
+      // Codex's and Antigravity's rows are priced when the document is printed; their recent cost here.
+      const rc = cost ?? estCost(base.agent, m.model, m);
       x.n60 += n; x.tok60 += tokSum(m); if (rc !== null) x.cost60 += rc;
       if (m.ts > now - RECENT_SHORT_MS) { x.n15 += n; if (rc !== null) x.cost15 += rc; }
       if (n > 0 && m.ts > x.last) x.last = m.ts;
@@ -1090,8 +1227,20 @@ function finish(col, sources, home, now) {
     }
   }
 
-  // A Codex session is its thread and the sub-agent threads forked from it (one session_id).
+  // A session's top entry, added to a message at a time (Codex's and Antigravity's).
   const xtops = new Map();
+  const spend = (sid, init, base, m, sub, cost) => {
+    let x = xtops.get(sid);
+    if (!x) { x = { ...init, project: base.project, where: base.where, box: base.box, first: Infinity, last: -Infinity, n: 0, tok: 0, subTok: 0, cost: null, models: new Map() }; xtops.set(sid, x); }
+    if (!sub) { x.project = base.project; x.where = base.where; x.box = base.box; }
+    const tok = tokSum(m);
+    x.n++; x.tok += tok; if (sub) x.subTok += tok;
+    if (cost !== null) x.cost = (x.cost ?? 0) + cost;
+    x.models.set(m.model, (x.models.get(m.model) || 0) + tok);
+    if (m.ts < x.first) x.first = m.ts;
+    if (m.ts > x.last) x.last = m.ts;
+  };
+  // A Codex session is its thread and the sub-agent threads forked from it (one session_id).
   for (const st of xfiles) {
     const meta = st.meta || {};
     const src = meta.source;
@@ -1110,20 +1259,16 @@ function finish(col, sources, home, now) {
         in: input - cached, out: num(u.output_tokens), cr: cached, cw: num(u.cache_write_input_tokens),
       };
       add(base, m, null, sid);
-      let x = xtops.get(sid);
-      if (!x) {
-        x = { agent: 'codex', sessionId: meta.session_id || meta.id || path.basename(st.file, '.jsonl'), project: base.project, where: base.where, box: base.box, title: null,
-          first: Infinity, last: -Infinity, n: 0, tok: 0, subTok: 0, cost: null, models: new Map() };
-        xtops.set(sid, x);
-      }
-      if (!sub) { x.project = base.project; x.where = base.where; x.box = base.box; }
-      const tok = tokSum(m);
-      const c = codexCost(m.model, m);
-      x.n++; x.tok += tok; if (sub) x.subTok += tok;
-      if (c !== null) x.cost = (x.cost ?? 0) + c;
-      x.models.set(m.model, (x.models.get(m.model) || 0) + tok);
-      if (m.ts < x.first) x.first = m.ts;
-      if (m.ts > x.last) x.last = m.ts;
+      spend(sid, { agent: 'codex', sessionId: meta.session_id || meta.id || path.basename(st.file, '.jsonl'), title: null, est: true }, base, m, sub, estCost('codex', m.model, m));
+    }
+  }
+  // An Antigravity session is its root conversation and its sub-agents' (root).
+  for (const c of col.agy) {
+    const base = { agent: 'antigravity', where: 'host', box: null, project: mapProject(c.cwd || '/') };
+    const sid = `agy:${c.root}`;
+    for (const m of c.gens) {
+      add(base, m, null, sid);
+      spend(sid, { agent: 'antigravity', sessionId: c.root, title: c.title, est: true }, base, m, m.sub, estCost('antigravity', m.model, m));
     }
   }
   for (const x of [...xtops.keys()].sort().map((k) => xtops.get(k))) {
@@ -1131,7 +1276,7 @@ function finish(col, sources, home, now) {
     let most = -1;
     for (const [k, v] of [...x.models].sort((a, b) => (a[0] < b[0] ? -1 : 1))) if (v > most) { most = v; model = k; }
     const { models, subTok, ...rest } = x;
-    tops.push({ ...rest, model, cost: x.cost === null ? null : round6(x.cost), est: true, sub: x.tok > 0 ? Math.round((subTok / x.tok) * 1e4) / 1e4 : 0 });
+    tops.push({ ...rest, model, cost: x.cost === null ? null : round6(x.cost), sub: x.tok > 0 ? Math.round((subTok / x.tok) * 1e4) / 1e4 : 0 });
   }
 
   // --- Codex limits: the newest event carrying them, replays of other files' events left out, and
@@ -1624,6 +1769,10 @@ async function main(argv) {
     }
   }
 
+  const agy = await readAntigravity(home);
+  col.agy = agy.convs;
+  if (agy.files.length) sources.push({ id: sources.length, agent: 'antigravity', where: 'host', box: null, project: null, roots: [], files: agy.files, bytes: agy.bytes });
+
   const res = finish(col, sources, home, now);
   const limits = claudeLimits(home, moshi);
   const codex = res.codexLimits;
@@ -1636,10 +1785,10 @@ async function main(argv) {
     }
   }
   if (limits) delete limits.obs;
-  // Codex's estimates, from history's rows too, never kept there.
+  // Codex's and Antigravity's estimates, from history's rows too, never kept there.
   rows = rows.map((r) => {
-    if (r.agent !== 'codex') return r;
-    const c = codexCost(r.model, r);
+    if (!PRICES[r.agent]) return r;
+    const c = estCost(r.agent, r.model, r);
     return { ...r, cost: c === null ? null : round6(c), est: true };
   });
   rows.sort(cmp);

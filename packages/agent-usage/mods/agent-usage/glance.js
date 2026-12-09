@@ -18,7 +18,7 @@
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { readTextFile, writeTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, notify, window as app } from "herdr";
-import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor, agentName } from "./limits.js";
+import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor, agentName, dur, hiddenEntry, hiddenName, isHidden } from "./limits.js";
 import { WEEK_MS } from "./pace.js";
 
 const CACHE = () => `${home()}/.claude/statusline/.usage-cache.json`;
@@ -48,8 +48,6 @@ const MONO = () => settings()?.font_family ?? "JetBrains Mono";
 // Herdr's own icons (<app>/icons). A one-color one (currentColor) is drawn in the text's color.
 export const ICON = { claude: "icons/claude.svg", codex: "icons/codex.svg", antigravity: "icons/antigravity.svg", kimi: "icons/kimi.svg" };
 const MONO_ICON = { grok: "icons/grok.svg", gemini: "icons/gemini.svg" };
-// A pool with an icon of its own (Antigravity's Gemini) shows it; others (Claude+GPT, Fable) their agent's.
-export const poolIcon = (agent, pool) => { const k = (pool ?? "").toLowerCase(); return MONO_ICON[k] || ICON[k] ? k : agent; };
 // An agent with no icon gets its initial.
 export const agentIcon = (agent, size) => MONO_ICON[agent] ? svg(MONO_ICON[agent]).size(size).flex_none().text_color(theme().foreground)
   : ICON[agent] ? image(ICON[agent]).w(size).h(size).flex_none()
@@ -76,17 +74,16 @@ function snapshotCodex(s) {
 }
 
 // The agents whose limits aren't shown or weighed: `hidden.json` in this mod's folder (in archdotfiles, so in
-// git). An entry is an agent ("kimi") or one of its pools ("antigravity:Claude+GPT"). A right click on a widget
-// row hides its agent, on a dialog ruler its pool or agent; the dialog's Hidden line shows it again.
+// git). An entry is an agent, a pool or a window (limits.js hiddenEntry). A right click on a widget row hides
+// its agent, or the window it shows when that is shorter than a week; on a dialog ruler, a week's pool or agent,
+// a shorter window alone. The dialog's Hidden line shows it again.
 // Kept in shared state too, so the widget and the dialog agree.
 const HIDDEN = () => `${appHome()}/mods/agent-usage/hidden.json`;
 const HIDDEN_KEY = "agent-usage.hidden";
 export const hidden = () => { const v = shared(HIDDEN_KEY); return Array.isArray(v) ? v : []; };
-export const hiddenPool = (entry) => { const i = entry.indexOf(":"); return i < 0 ? [entry, null] : [entry.slice(0, i), entry.slice(i + 1)]; };
-export const hiddenName = (entry) => { const [a, p] = hiddenPool(entry); return p ? `${agentName(a)} ${p}` : agentName(a); };
-// Moshi's agents less the hidden ones and their hidden pools.
+// Moshi's agents less the hidden ones, their hidden pools and windows.
 export const shownOthers = (others, h = hidden()) => (Array.isArray(others) ? others : []).filter((o) => !h.includes(o.agent))
-  .map((o) => ({ ...o, windows: (o.windows ?? []).filter((w) => !w.name || !h.includes(`${o.agent}:${w.name}`)) }))
+  .map((o) => ({ ...o, windows: (o.windows ?? []).filter((w) => !isHidden(h, o.agent, w.name || null, w.windowMs)) }))
   .filter((o) => o.windows.length);
 export async function loadHidden() {
   let list = [];
@@ -200,7 +197,7 @@ export default class Glance {
     const h = hidden();
     this.hiddenSig = h.join();
     const shown = widgetRows(h.includes("claude") ? null : this.reading, h.includes("codex") ? null : this.codex, now,
-      shownOthers(this.others, h));
+      shownOthers(this.others, h), (a, p, ms) => isHidden(h, a, p, ms));
     const sig = JSON.stringify(shown);
     if (sig === this.sig) return false;
     this.sig = sig;
@@ -255,9 +252,9 @@ export default class Glance {
     return { week: pick("week"), short: pick("short") };
   }
 
-  hide(agent, cx) {
+  hide(x, cx) {
     cx.stop_propagation();
-    setHidden(agent, true);
+    setHidden(x.weekly ? x.agent : hiddenEntry(x.agent, x.pool, x.windowMs), true);
     this.updateShown(Date.now());
     cx.notify();
   }
@@ -294,7 +291,7 @@ export default class Glance {
   }
 
   tip(x) {
-    return `${x.label === agentName(x.agent) || x.label.startsWith(`${agentName(x.agent)} `) ? "" : `${agentName(x.agent)} `}${x.label}${x.weekly ? " week" : ""} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""} · right-click hides`;
+    return `${[agentName(x.agent), x.pool, x.weekly ? "week" : dur(x.windowMs)].filter(Boolean).join(" ")} · ${x.pct}% used · ${x.words}${x.rate ? ` · last hour ${x.rate}` : ""} · right-click hides`;
   }
 
   side(t, rows, width) {
@@ -307,8 +304,8 @@ export default class Glance {
     const mono = MONO();
     if (rows.length === 1) {
       const x = rows[0];
-      el.child(h_flex().id(`usage-row-${x.agent}`).gap(5).items_center().on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
-        .child(agentIcon(poolIcon(x.agent, x.pool), 12))
+      el.child(h_flex().id(`usage-row-${x.agent}`).gap(5).items_center().on_mouse_down("right", (_e, cx) => this.hide(x, cx))
+        .child(agentIcon(x.agent, 12))
         .child(div().flex_1().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.label))
         .child(div().font_family(mono).text_size(13).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
       el.child(this.track(t, x, 4, 8));
@@ -316,7 +313,7 @@ export default class Glance {
       el.gap(5);
       for (const x of rows) {
         const row = h_flex().id(`usage-row-${x.agent}`).h(13).gap(width < 210 ? 4 : 8).items_center()
-          .on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
+          .on_mouse_down("right", (_e, cx) => this.hide(x, cx))
           .tooltip(this.tip(x))
           .on_hover((over, cx) => {
             if (!over && this.hoverAgent !== x.agent) return;
@@ -324,7 +321,7 @@ export default class Glance {
             cx.notify();
           });
         row.child(h_flex().w(width < 210 ? 62 : width < 250 ? 74 : 96).flex_none().gap(5).items_center()
-          .child(agentIcon(poolIcon(x.agent, x.pool), 12))
+          .child(agentIcon(x.agent, 12))
           .child(div().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
           .child(div().flex_1().min_w(0).child(this.track(t, x, 4, 8)))
           .child(div().w(32).flex_none().text_right().font_family(mono).text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`));
@@ -336,7 +333,7 @@ export default class Glance {
     const color = x.old ? t.dim : x.level === "ok" ? t.muted : levelColor(x.level, t);
     const footer = h_flex().id("usage-forecast").gap(6).items_center().text_size(11.5)
       .tooltip(x.agent ? this.tip(x) : rows.map((r) => this.tip(r)).join("\n"))
-      .when(Boolean(x.agent), (d) => d.child(agentIcon(poolIcon(x.agent, x.pool), 12)))
+      .when(Boolean(x.agent), (d) => d.child(agentIcon(x.agent, 12)))
       .child(div().flex_1().min_w(0).truncate().text_color(color).child(x.words));
     if (x.rate && width >= 250) footer.child(div().flex_none().font_family(mono).text_size(11).text_color(t.muted).child(x.rate));
     const working = agents().filter((a) => a.status === "working").length;
@@ -350,9 +347,9 @@ export default class Glance {
       .hover((st) => st.bg(t.hover)).on_click(() => this.open());
     if (!rows.length) return el.child(div().text_size(11.5).text_color(t.dim).child("—"));
     for (const x of rows) {
-      el.child(v_flex().id(`usage-rail-${x.agent}`).items_center().tooltip(this.tip(x)).on_mouse_down("right", (_e, cx) => this.hide(x.agent, cx))
+      el.child(v_flex().id(`usage-rail-${x.agent}`).items_center().tooltip(this.tip(x)).on_mouse_down("right", (_e, cx) => this.hide(x, cx))
         .child(h_flex().gap(2).items_center().h(14)
-          .child(agentIcon(poolIcon(x.agent, x.pool), 10))
+          .child(agentIcon(x.agent, 10))
           .child(div().font_family(MONO()).text_size(10.5).font_semibold().text_color(x.old ? t.dim : levelColor(x.level, t)).child(`${x.pct}%`)))
         .child(div().w(28).child(this.track(t, x, 2, 0))));
     }

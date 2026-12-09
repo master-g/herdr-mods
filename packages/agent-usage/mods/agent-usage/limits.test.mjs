@@ -152,7 +152,13 @@ test("Moshi's agents get a row each, their worst window of a known length, after
     { agent: 'zai', at: now, windows: [{ name: '', pct: 0, resets: null, windowMs: 5 * H }] },
   ];
   const rows = L.widgetRows(week(20), { week: week(5) }, now, others);
-  assert.deepEqual(rows.map((r) => [r.agent, r.label]), [['claude', 'Fable'], ['codex', 'Codex'], ['antigravity', 'Gemini 5h'], ['kimi', 'Kimi']]);
+  assert.deepEqual(rows.map((r) => [r.agent, r.label, r.pool]), [['claude', 'Fable', 'Fable'], ['codex', 'Codex', null], ['antigravity', 'Antigravity 5h', 'Gemini'], ['kimi', 'Kimi', null]]);
+  // A hidden 5-hour window leaves its agent's other windows: Antigravity's row has nothing left, Claude's 5 hours give way to its week.
+  const h = ['antigravity:Gemini@5h', 'claude@5h'];
+  const skip = (a, p, ms) => L.isHidden(h, a, p, ms);
+  const five = L.widgetRows({ ...week(20), fiveHour: { pct: 99, resets: now + H } }, null, now, others, skip);
+  assert.deepEqual(five.map((r) => [r.agent, r.label]), [['claude', 'Fable'], ['kimi', 'Kimi']]);
+  assert.deepEqual(L.widgetRows({ ...week(20), fiveHour: { pct: 99, resets: now + H } }, null, now)[0].label, 'Claude 5h');
   assert.equal(rows[0].rate, null);
   assert.match(rows[3].words, /^as of /);
   assert.equal(L.widgetForecast(L.widgetRows(week(20), { week: week(5) }, now, [others[3], { ...others[2], at: now }]), null).words, 'all will last');
@@ -187,4 +193,17 @@ test('the widget builds a Codex burst from accepted replies and forgets earlier 
   assert.deepEqual(newer.samples, [[now, 70]]);
   const cut = L.sampledCodexWeek(week, now, [live], { at: now - H / 2, resets });
   assert.equal(burn(cut, cut.at, now), null);
+});
+
+test('hidden entries: an agent, a pool, or one window of either', () => {
+  assert.equal(L.hiddenEntry('antigravity', 'Gemini', 5 * H), 'antigravity:Gemini@5h');
+  assert.equal(L.hiddenEntry('claude', null, 5 * H), 'claude@5h');
+  assert.deepEqual(L.parseHidden('antigravity:Claude+GPT@5h'), { agent: 'antigravity', pool: 'Claude+GPT', win: '5h' });
+  assert.deepEqual(L.parseHidden('kimi'), { agent: 'kimi', pool: null, win: null });
+  assert.equal(L.hiddenName('antigravity:Gemini@5h'), 'Antigravity Gemini 5h');
+  const h = ['antigravity:Gemini@5h'];
+  assert.equal(L.isHidden(h, 'antigravity', 'Gemini', 5 * H), true);
+  assert.equal(L.isHidden(h, 'antigravity', 'Gemini', WEEK_MS), false);
+  assert.equal(L.isHidden(['antigravity:Gemini'], 'antigravity', 'Gemini', 5 * H), true);
+  assert.equal(L.isHidden(['antigravity'], 'antigravity', 'Claude+GPT', WEEK_MS), true);
 });

@@ -19,8 +19,17 @@ named windows such as Fable.
 - Without a Claude statusline file (`~/.claude/statusline/.usage-cache.json`), Claude's week comes from Moshi, with its
   chart and history.
 - Right-click a widget row to hide that agent's limits, or a dialog ruler to hide its pool's (Antigravity's
-  Claude+GPT) or its agent's; the dialog's Hidden line shows it again. The list is `hidden.json` in the mod's folder:
-  `"kimi"` hides an agent, `"antigravity:Claude+GPT"` one of its pools. Token history and costs are still Claude's and Codex's only.
+  Claude+GPT) or its agent's. A row or ruler of a window shorter than a week (5 hours) hides that window alone. The
+  dialog's Hidden line shows it again. The list is `hidden.json` in the mod's folder: `"kimi"` hides an agent,
+  `"antigravity:Claude+GPT"` one of its pools, `"claude@5h"` or `"antigravity:Gemini@5h"` one window.
+- Token history covers Claude, Codex and Antigravity (`agy`). `collect.mjs` reads agy's per-conversation SQLite files
+  in `~/.gemini/antigravity-cli/conversations/` with `node:sqlite` (Node 22.13+; without it agy is left out), opening
+  the files agy isn't writing as immutable so no `-wal`/`-shm` is left beside them. Their fields have no public
+  schema and were read off agy 1.5.26, so a later agy can break them. Its cost is an estimate (≈) at its models'
+  API prices (`AGY_PRICES`: Google's Gemini API and Anthropic's price pages, 2026-12-09).
+- Antigravity's Gemini pool has a weekly chart and Burning now, weighed by its Gemini models' estimated cost. Moshi
+  keeps only the latest reading, so the curve is the week's weight scaled to it, with no earlier weeks.
+- The sidebar widget shows Antigravity under its own name and icon, whichever pool is the most urgent.
 - Icons are Herdr's own. An agent without one (Z.ai) shows its initial.
 
 **`close-guard`**: Cmd+W (`"cmd-w": "mod.open:close-guard"` in `keys.json`) closes the shown tab at once, unless it
@@ -56,7 +65,10 @@ Needs Herdr App, git and Node 18+. Moshi's `moshi` CLI (moshi-hook) is optional:
   `herdr-app check ~/.config/herdr-app/mods/agent-usage`.
 - Taking a newer upstream: diff upstream's `packages/agent-usage` from a611f0b to the new commit and carry it over. Our
   changes are the Moshi section of `collect.mjs`, `otherWindows` and `widgetRows` in `limits.js`, `askMoshi` and
-  `hidden` in `glance.js`, `reading()` and `hiddenLine()` in `main.js`, and `others` in `reduce.js`'s `prepare`.
+  `hidden` in `glance.js`, `reading()` and `hiddenLine()` in `main.js`, and `others` in `reduce.js`'s `prepare`; for
+  Antigravity, the Antigravity section and `spend` in `collect.mjs`, `CHARTS`, `limitOf` and the model `groups` in
+  `reduce.js`, and `agentOf`, `weekly()`, `chartTitle()` and `models()` in `main.js`. Already taken from upstream after a611f0b: c3cfeac's
+  `await cx.sleep(0)` in `main.js`.
 
 ## License
 

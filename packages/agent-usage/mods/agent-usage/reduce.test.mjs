@@ -100,11 +100,12 @@ test('ranges: tokens, dollars, filter, machines, models, subagents', () => {
   assert.deepEqual(week.biggest.map((s) => s.title), ['Milestone build', null]);
   assert.equal(rangeView(data, 'day', null, now, claims).biggest.length, 1);
   assert.equal(rangeView(data, 'week', '\n/fixtures/u/b', now, claims).biggest.length, 1);
-  assert.deepEqual([week.cgroup.T, week.xgroup.T, week.cgroup.cost], [600, 70, 60]);
-  assert.equal(week.codex[0].name, 'GPT-5.1 Codex Mini');
-  assert.equal(week.codex[0].priced, false);
-  assert.equal(week.claude[0].priced, true);
-  assert.ok(Math.abs(week.claude[0].share + week.codex[0].share - 1) < 1e-9); // one unit, both agents
+  const g = Object.fromEntries(week.groups.map((x) => [x.agent, x]));
+  assert.deepEqual([g.claude.T, g.codex.T, g.claude.cost], [600, 70, 60]);
+  assert.equal(g.codex.models[0].name, 'GPT-5.1 Codex Mini');
+  assert.equal(g.codex.models[0].priced, false);
+  assert.equal(g.claude.models[0].priced, true);
+  assert.ok(Math.abs(g.claude.models[0].share + g.codex.models[0].share - 1) < 1e-9); // one unit, both agents
   assert.ok(week.sparks['\n/fixtures/u/a'].length === 7);
   assert.equal(week.sub, 100 / 670);
   const only = rangeView(data, 'week', '\n/fixtures/u/b', now, claims);
@@ -288,7 +289,7 @@ test('tokens: input, output, cache write, cache read, for the range, a bar, a pr
   const d = prepare([{ machine: null, doc }], now);
   const v = rangeView(d, 'week', null, now, []);
   assert.deepEqual(v.tokens, [15, 26, 30, 470]);
-  assert.deepEqual([v.cgroup.T, v.xgroup.T], [460, 81]);
+  assert.deepEqual(v.groups.map((x) => [x.agent, x.T]), [["claude", 460], ["codex", 81]]);
   assert.deepEqual(v.bars[6].tok, [15, 26, 30, 470]);
   assert.deepEqual(v.projects.find((p) => p.key === '\n/fixtures/u/b').tok, [5, 6, 0, 70]);
   assert.deepEqual(rangeView(d, 'week', '\n/fixtures/u/a', now, []).tokens, [10, 20, 30, 400]);
@@ -311,4 +312,37 @@ test('tokens: a value that rounds to 1000 of a unit is said in the next one', ()
 test('weekSpan: the days of a weekly window', () => {
   assert.equal(weekSpan(new Date(2026, 10, 16, 6, 0).getTime()), '9–15 Nov');
   assert.equal(weekSpan(new Date(2026, 11, 7, 6, 0).getTime()), '30 Nov – 6 Dec');
+});
+
+test('an agent other than Claude and Codex (Antigravity) keeps its own name: models, sessions, the last hour', () => {
+  const doc = { ...here,
+    rows: [...here.rows, row({ d: day(0), h: 12, agent: 'antigravity', model: 'gemini-4-neon', project: '/fixtures/u/a', cost: null, tk: 300 })],
+    top: [{ agent: 'antigravity', sessionId: 'g1', project: '/fixtures/u/a', where: 'host', box: null, title: 'Port it', first: now - 2 * H, last: now - H, n: 4, tok: 300, cost: null, model: 'gemini-4-neon', sub: 0 }],
+    recent: [{ agent: 'antigravity', where: 'host', box: null, project: '/fixtures/u/a', cost15: 0, cost60: 0, n15: 1, n60: 2, tok60: 300, last: now - 5 * 60_000 }],
+  };
+  const d = prepare([{ machine: null, doc }], now);
+  assert.deepEqual(d.top.map((s) => s.agent), ['antigravity']);
+  assert.deepEqual(d.recent.map((x) => [x.agent, x.est]), [['antigravity', false]]);
+  const v = rangeView(d, 'week', null, now, []);
+  assert.deepEqual(v.groups.map((g) => g.agent), ['claude', 'codex', 'antigravity']);
+  const g = v.groups[2];
+  assert.deepEqual([g.T, g.cost, g.models.map((m) => [m.id, m.priced])], [300, 0, [['gemini-4-neon', false]]]);
+  assert.deepEqual(burning(d.recent, 3).antigravity.rows.map((x) => x.tok60), [300]);
+});
+
+test("Antigravity's chart: its Gemini pool's week from Moshi, weighed by its Gemini models alone", () => {
+  const others = [{ agent: 'antigravity', at: now - 60_000, windows: [
+    { name: 'Gemini', pct: 30, resets, windowMs: 7 * 24 * H }, { name: 'Gemini', pct: 2, resets: now + H, windowMs: 5 * H },
+    { name: 'Claude+GPT', pct: 50, resets, windowMs: 7 * 24 * H }] }];
+  const rows = [
+    row({ d: day(0), h: 10, agent: 'antigravity', model: 'gemini-4-neon', project: '/fixtures/u/a', cost: null, tk: 300 }),
+    row({ d: day(0), h: 11, agent: 'antigravity', model: 'claude-opus-5-5-medium', project: '/fixtures/u/b', cost: null, tk: 900 }),
+  ];
+  const d = prepare([{ machine: null, doc: { ...here, rows, limits: { ...here.limits, others } } }], now);
+  const w = weekView(d, now, 'antigravity');
+  assert.deepEqual([w.none, w.pool, w.pct, w.end, w.tok, w.top], [false, 'Gemini', 30, resets, 300, ['\n/fixtures/u/a']]);
+  assert.equal(w.tops[w.tops.length - 1].at(-1), 30); // the curve ends at the reading
+  // No Gemini week read: no chart.
+  const none = prepare([{ machine: null, doc: { ...here, rows } }], now);
+  assert.equal(weekView(none, now, 'antigravity').none, true);
 });

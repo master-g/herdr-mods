@@ -955,3 +955,78 @@ test('Codex weeks: a temporary later reset does not hide the week that actually 
   fs.unlinkSync(oldFile);
   assert.deepEqual(read().limits.codex.weeks, expected);
 });
+
+// ------------------------------------------------------------------ Antigravity
+
+const SQLITE = await import('node:sqlite').catch(() => null);
+const pbv = (n) => { const o = []; while (n >= 128) { o.push((n % 128) | 128); n = Math.floor(n / 128); } o.push(n); return Buffer.from(o); };
+const pbf = (f, v) => {
+  if (typeof v === 'number') return Buffer.concat([pbv(f * 8), v === 0 ? pbv(0) : pbv(v)]);
+  const b = Buffer.isBuffer(v) ? v : Buffer.from(v);
+  return Buffer.concat([pbv(f * 8 + 2), pbv(b.length), b]);
+};
+const pbm = (...xs) => Buffer.concat(xs);
+// One conversation file as agy 1.5.26 writes it: gens [{ at, model, in, out, cr }] (null: a generation with no usage).
+function agyConversation(dir, id, { root = id, ws = null, gens }) {
+  const db = new SQLITE.DatabaseSync(path.join(dir, `${id}.db`));
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, metadata blob, step_payload blob); CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob); CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)');
+  if (ws) db.prepare("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)").run(pbm(pbf(1, pbm(pbf(1, ws))), pbf(7, ws)));
+  gens.forEach((g, i) => {
+    const ms = Date.parse(g.at);
+    db.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(i * 2, pbm(pbf(1, pbm(pbf(1, Math.floor(ms / 1000)), pbf(2, (ms % 1000) * 1e6))), pbf(3, 4)), Buffer.alloc(5000, 1));
+    const kv = (k, v) => pbf(20, pbm(pbf(1, k), pbf(2, v)));
+    const usage = g.in === undefined ? Buffer.alloc(0) : pbf(4, pbm(pbf(1, 1532), pbf(2, g.in), pbf(3, g.out), pbf(5, g.cr), pbf(6, 24)));
+    db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(i, pbm(pbf(1, pbm(usage, pbf(19, g.model), kv('last_step_index', String(i * 2)), kv('root_cascade_id', root)))));
+  });
+  db.close();
+}
+
+test('Antigravity: each generation from its SQLite file, sub-agents in their root session, priced at API prices', { skip: !SQLITE && 'no node:sqlite' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-agy-'));
+  const base = path.join(home, '.gemini', 'antigravity-cli');
+  const dir = path.join(base, 'conversations');
+  fs.mkdirSync(dir, { recursive: true });
+  const R = 'aaaaaaaa-0000-0000-0000-00000000a001', S = 'aaaaaaaa-0000-0000-0000-00000000a002';
+  agyConversation(dir, R, { ws: 'file:///fixtures/u/proj', gens: [
+    { at: '2026-11-23T09:00:00Z', model: 'gemini-4-neon', in: 100, out: 30, cr: 1000 },
+    { at: '2026-11-24T11:50:00Z', model: 'gemini-4-neon', in: 40, out: 10, cr: 500 },
+    { at: '2026-11-24T11:55:00Z', model: 'gemini-4-neon' }, // no usage: left out
+  ] });
+  agyConversation(dir, S, { root: R, ws: 'file:///fixtures/u/proj', gens: [{ at: '2026-11-24T11:52:00Z', model: 'claude-opus-5-5-medium', in: 7, out: 3, cr: 90 }] });
+  fs.writeFileSync(path.join(dir, 'broken.db'), 'not a database');
+  const sdb = new SQLITE.DatabaseSync(path.join(base, 'conversation_summaries.db'));
+  sdb.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text); INSERT INTO conversation_summaries VALUES ('" + R + "', 'Port the parser')");
+  sdb.close();
+  // A file agy is writing: its newest generation is still in its -wal.
+  const L = 'aaaaaaaa-0000-0000-0000-00000000a003';
+  const live = new SQLITE.DatabaseSync(path.join(dir, `${L}.db`));
+  live.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0');
+  live.exec('CREATE TABLE steps (idx integer PRIMARY KEY, metadata blob); CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob); CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob)');
+  live.prepare('INSERT INTO steps VALUES (0, ?)').run(pbm(pbf(1, pbm(pbf(1, Math.floor(Date.parse('2026-11-22T08:00:00Z') / 1000))))));
+  live.prepare('INSERT INTO gen_metadata VALUES (0, ?)').run(pbm(pbf(1, pbm(pbf(4, pbm(pbf(2, 5), pbf(3, 5), pbf(5, 5))), pbf(19, 'gemini-4-neon'), pbf(20, pbm(pbf(1, 'last_step_index'), pbf(2, '0')))))));
+  const before = fs.readdirSync(dir).sort();
+
+  const d = run(home, ['--no-state']);
+  live.close();
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => !f.startsWith(L)).sort(), before.filter((f) => !f.startsWith(L)), 'no -wal or -shm left beside a file agy is not writing');
+  const rows = pick(d.rows, { agent: 'antigravity' });
+  // gemini-4-neon: $3 input, $0.15 cache read, $15 output; claude-opus-5-5-medium: $4, $0.20, $20 (per 1M).
+  assert.deepEqual(rows.map((r) => [r.d, r.h, r.project, r.model, r.sub, r.n, r.in, r.out, r.cr, r.cw, r.cost, r.est]), [
+    ['2026-11-22', 9, '/', 'gemini-4-neon', false, 1, 5, 5, 5, 0, 0.000091, true],
+    ['2026-11-23', 10, '/fixtures/u/proj', 'gemini-4-neon', false, 1, 100, 30, 1000, 0, 0.0009, true],
+    ['2026-11-24', 12, '/fixtures/u/proj', 'claude-opus-5-5-medium', true, 1, 7, 3, 90, 0, 0.000106, true],
+    ['2026-11-24', 12, '/fixtures/u/proj', 'gemini-4-neon', false, 1, 40, 10, 500, 0, 0.000345, true],
+  ]);
+  const top = d.top.filter((x) => x.agent === 'antigravity' && x.sessionId === R);
+  assert.equal(top.length, 1);
+  assert.equal(d.top.filter((x) => x.agent === 'antigravity').length, 2);
+  assert.deepEqual([top[0].sessionId, top[0].title, top[0].project, top[0].n, top[0].tok, top[0].model, top[0].est], [R, 'Port the parser', '/fixtures/u/proj', 3, 1780, 'gemini-4-neon', true]);
+  close(top[0].cost, 0.0009 + 0.000345 + 0.000106, 'the session at API prices');
+  close(top[0].sub, Math.round((100 / 1780) * 1e4) / 1e4, 'the sub-agent conversation');
+  const rc = d.recent.find((x) => x.agent === 'antigravity');
+  assert.deepEqual([rc.project, rc.n60, rc.n15, rc.tok60, rc.est], ['/fixtures/u/proj', 2, 2, 650, true]);
+  close(rc.cost60, 0.000345 + 0.000106, 'the last hour at API prices');
+  assert.equal(d.took.sources.find((s) => s.agent === 'antigravity').files, 3);
+  assert.deepEqual(pick(d.sessions, { agent: 'antigravity', d: '2026-11-24' }).map((s) => s.n), [1]);
+});

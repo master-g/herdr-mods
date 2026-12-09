@@ -156,7 +156,7 @@ export function prepare(docs, now) {
       if (!s || !Number.isFinite(s.last)) continue;
       const cost = typeof s.cost === "number" ? s.cost : null;
       top.push({
-        p: project(machine, s.project ?? ""), agent: s.agent === "codex" ? "codex" : "claude",
+        p: project(machine, s.project ?? ""), agent: typeof s.agent === "string" ? s.agent : "claude",
         title: typeof s.title === "string" && s.title.trim() ? s.title.trim() : null, last: s.last,
         tok: typeof s.tok === "number" ? s.tok : 0, cost, est: s.est === true && cost !== null ? cost : 0, sub: typeof s.sub === "number" ? s.sub : 0,
       });
@@ -211,21 +211,22 @@ export function prepare(docs, now) {
 
 // One entry a project and agent: { p, agent, tok60, cost60, est, n15, n60, last }.
 function addRecent(map, p, x) {
-  const agent = x.agent === "codex" ? "codex" : "claude";
+  const agent = typeof x.agent === "string" ? x.agent : "claude";
   const k = `${agent}\n${p}`;
   const o = map.get(k) ?? { p, agent, tok60: 0, cost60: 0, est: false, n15: 0, n60: 0, last: 0 };
   const cost = x.cost60 ?? 0;
   o.tok60 += x.tok60 ?? 0; o.cost60 += cost; o.n15 += x.n15 ?? 0; o.n60 += x.n60 ?? 0;
-  if (cost > 0 && (x.est || agent === "codex")) o.est = true;
+  if (cost > 0 && x.est) o.est = true;
   o.last = Math.max(o.last, x.last ?? 0);
   map.set(k, o);
 }
 
-// Each agent's Burning now: its first `most` projects of the last hour (by tokens), and what is
-// left as a count and tokens. → { claude: { rows, more, moreTok }, codex: { ... } }
+// Each chart's Burning now: its first `most` projects of the last hour (by tokens), and what is
+// left as a count and tokens. → { claude: { rows, more, moreTok }, codex: { ... }, ... }
+// Antigravity's are all its models', both pools.
 export function burning(recent, most) {
   const out = {};
-  for (const agent of ["claude", "codex"]) {
+  for (const agent of CHARTS) {
     const mine = recent.filter((x) => x.agent === agent);
     const rest = mine.slice(most);
     out[agent] = { rows: mine.slice(0, most), more: rest.length, moreTok: rest.reduce((a, x) => a + x.tok60, 0) };
@@ -243,8 +244,22 @@ function weigher(rows) {
 // The rows of one agent in [start, upto), hourly only (the week fits in the collector's hourly days).
 function windowRows(data, agent, start, upto) {
   const out = [];
-  for (const r of data.rows) if (r.a === agent && r.t !== null && r.t + HOUR_MS > start && r.t < upto) out.push(r);
+  const mine = POOLS[agent]?.rows ?? (() => true);
+  for (const r of data.rows) if (r.a === agent && r.t !== null && r.t + HOUR_MS > start && r.t < upto && mine(r)) out.push(r);
   return out;
+}
+
+// The agents with a weekly chart, and the pool a chart of an agent Moshi reads is of: Antigravity's
+// is its Gemini pool's week, from Moshi's reading alone (no trail: the curve is the week's weight,
+// its estimated cost, scaled to it), and only its Gemini models weigh in it.
+export const CHARTS = ["claude", "codex", "antigravity"];
+const POOLS = { antigravity: { pool: "Gemini", rows: (r) => r.model.startsWith("gemini") } };
+function limitOf(data, agent) {
+  if (agent === "claude" || agent === "codex") return data[agent];
+  const p = POOLS[agent];
+  const o = p && (data.others ?? []).find((x) => x.agent === agent);
+  const w = o?.windows?.find((x) => x.name === p.pool && x.windowMs === WEEK_MS && x.pct != null && x.resets);
+  return w ? { at: o.at, week: { pct: w.pct, resets: w.resets } } : null;
 }
 
 // The project keys of a window, by weight: the first TOP are its colored ones.
@@ -254,9 +269,10 @@ function rank(rows, w) {
   return [...m].sort((a, b) => b[1] - a[1]);
 }
 
-// One agent's weekly limit (`agent`: "claude" or "codex"), at `now`.
+// One agent's weekly limit (`agent`: one of CHARTS), at `now`.
 export function weekView(data, now, agent = "claude") {
-  const lim = agent === "codex" ? data.codex : data.claude;
+  const lim = limitOf(data, agent);
+  const pool = POOLS[agent]?.pool ?? null;
   const week = lim?.week;
   const earlier = (Array.isArray(lim?.weeks) ? lim.weeks : [])
     .filter((w) => w && typeof w.peak === "number" && (!week?.resets || w.resets < week.resets - 3 * HOUR_MS))
@@ -264,7 +280,7 @@ export function weekView(data, now, agent = "claude") {
   // Without a reading the projects of the last seven days still get their colors.
   if (!week || week.pct == null || !week.resets || week.resets <= now) {
     const rows = windowRows(data, agent, now - WEEK_MS, now);
-    return { agent, none: true, stale: week?.resets && week.resets <= now ? week.resets : null, top: rank(rows, weigher(rows)).slice(0, TOP).map(([k]) => k), fiveHour: lim?.fiveHour ?? null, at: lim?.at ?? null, earlier };
+    return { agent, pool, none: true, stale: week?.resets && week.resets <= now ? week.resets : null, top: rank(rows, weigher(rows)).slice(0, TOP).map(([k]) => k), fiveHour: lim?.fiveHour ?? null, at: lim?.at ?? null, earlier };
   }
   const end = week.resets, start = end - WEEK_MS, upto = Math.min(now, end);
   const rows = windowRows(data, agent, start, upto);
@@ -362,7 +378,7 @@ export function weekView(data, now, agent = "claude") {
     projection = bends(now, to).map((t) => [t, Math.min(100, week.pct + rate * usableMsBetween(now, t))]);
   }
   return {
-    agent, none: false, start, end, now: upto, pct: week.pct, at: lim.at, fiveHour: lim.fiveHour ?? null,
+    agent, pool, none: false, start, end, now: upto, pct: week.pct, at: lim.at, fiveHour: lim.fiveHour ?? null,
     samples, pace: p, verdict: v, burst: burn(week, lim.at, now), top, times, tops, even, projection,
     cost: round2(cost), tok, est: round2(est), earlier, points, pts: share.slice(0, POINTS_MOST), ptsRest,
     readings: pts.slice(1).map(([t, v]) => [t, v]),
@@ -527,12 +543,13 @@ export function rangeView(data, id, filter, now, claims) {
     for (const b of boxes) machines.push(mrow(b));
   }
 
-  // Models, one unit: each model's share is of every token of the range, both agents; each
+  // Models, one unit: each model's share is of every token of the range, every agent; each
   // agent's group keeps its own totals. A model with no price says so (`priced`).
-  const groups = { claude: { T: 0, cost: 0, est: 0, models: new Map() }, codex: { T: 0, cost: 0, est: 0, models: new Map() } };
+  const groups = new Map([["claude", { T: 0, cost: 0, est: 0, models: new Map() }], ["codex", { T: 0, cost: 0, est: 0, models: new Map() }]]);
   let subT = 0;
   for (const r of mine) {
-    const g = groups[r.a === "codex" ? "codex" : "claude"];
+    if (!groups.has(r.a)) groups.set(r.a, { T: 0, cost: 0, est: 0, models: new Map() });
+    const g = groups.get(r.a);
     g.T += r.T; g.cost += r.cost; g.est += r.est;
     if (r.sub) subT += r.T;
     const m = g.models.get(r.model) ?? { T: 0, cost: 0, est: 0, priced: false };
@@ -556,7 +573,7 @@ export function rangeView(data, id, filter, now, claims) {
 
   return {
     id, filter, segKeys, T, cost: round2(cost), est: round2(est), n, tokens, sessions: sess, unit, bars, most, prev, projects, sparks, biggest,
-    machines, claude: list(groups.claude), codex: list(groups.codex), cgroup: total(groups.claude), xgroup: total(groups.codex),
+    machines, groups: [...groups].map(([agent, g]) => ({ agent, ...total(g), models: list(g) })).filter((g) => g.models.length),
     sub: T > 0 ? subT / T : null, older, empty: mine.length === 0,
   };
 }
