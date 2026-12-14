@@ -4,7 +4,7 @@
 // since a key can't run a mod's code without a shown copy listening.
 // ponytail: only the key is guarded; the tab bar's ×, menus and the picker call tab.close directly.
 import { View, div } from "gpui-kit";
-import { focused, panes, spaces, run, openOverlay, closeOverlay, props, hc, exec } from "herdr";
+import { focused, panes, spaces, run, openOverlay, closeOverlay, props, hc, exec, settings, window } from "herdr";
 import { busy, what, background } from "./busy.js";
 
 export default class CloseGuard extends View {
@@ -15,9 +15,10 @@ export default class CloseGuard extends View {
     if (!id) return closeOverlay(overlay);
     const space = spaces().find((s) => s.tabs.some((t) => t.id === id));
     const mine = panes().filter((p) => p.tab === id);
+    const nativeWindows = window()?.platform === "windows" && !settings()?.wsl;
     cx.spawn(async () => {
       const running = busy(mine).map(what);
-      for (const p of mine.filter((p) => p.terminal && p.program.shell)) running.push(...(await background(p.terminal, space?.machine ?? null, { hc, exec })));
+      for (const p of mine.filter((p) => p.terminal && p.program.shell)) running.push(...(await background(p.terminal, space?.machine ?? null, { hc, exec, nativeWindows })));
       // Without confirmed, Herdr still asks before the space's last tab closes the space.
       if (!running.length) run("tab.close", { id });
       else {

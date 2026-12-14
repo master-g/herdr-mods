@@ -21,6 +21,14 @@ export async function background(terminal, on, run) {
     if (got.code !== 0) return [UNCHECKED];
     const { pid } = JSON.parse(got.stdout);
     if (!Number.isInteger(pid) || pid <= 0) return [UNCHECKED];
+    if (run.nativeWindows && !on) {
+      const query = `$ErrorActionPreference = 'Stop'; $children = @(Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${pid}' | Select-Object -ExpandProperty Name); ConvertTo-Json -Compress -InputObject $children`;
+      const result = await run.exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { timeout: 5000 });
+      if (result.code !== 0) return [UNCHECKED];
+      const names = JSON.parse(result.stdout);
+      if (!Array.isArray(names) || names.some((name) => typeof name !== "string" || !name.trim())) return [UNCHECKED];
+      return names.map((name) => `${name} (background)`);
+    }
     const { code, stdout } = await run.exec("pgrep", ["-lP", String(pid)], { on });
     const lines = stdout.split("\n").filter((l) => l.trim());
     if (code === 1 && !lines.length) return [];

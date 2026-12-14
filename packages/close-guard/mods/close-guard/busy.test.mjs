@@ -16,10 +16,11 @@ test("a program other than the shell, and an agent in any status, are busy", () 
   assert.deepEqual(busy([shell, sleep, agent("working"), agent("idle")]).map(what), ["sleep", "Claude Code (working)", "Claude Code (idle)"]);
 });
 
-// A fake Herdr: hc get answers `get`, pgrep answers exec (or either throws).
-const fake = (get, pgrep) => ({
+// A fake Herdr: hc get answers `get`, exec answers `reply` (or either throws).
+const fake = (get, reply, extra = {}) => ({
   hc: async () => (get instanceof Error ? Promise.reject(get) : get),
-  exec: async () => (pgrep instanceof Error ? Promise.reject(pgrep) : pgrep),
+  exec: async (...args) => (typeof reply === "function" ? reply(...args) : reply instanceof Error ? Promise.reject(reply) : reply),
+  ...extra,
 });
 const ok = (pid) => ({ code: 0, stdout: JSON.stringify({ pid }), stderr: "" });
 
@@ -29,6 +30,35 @@ test("only a real pid and pgrep finding nothing (exit 1) is an idle shell", asyn
 
 test("each child of the shell is a background job", async () => {
   assert.deepEqual(await background("t1", null, fake(ok(10002), { code: 0, stdout: "10112 sleep\n10140 npm run dev\n", stderr: "" })), ["sleep (background)", "npm run dev (background)"]);
+});
+
+test("native Windows checks local shell children through PowerShell and still uses pgrep on remote machines", async () => {
+  const seen = [];
+  const winRun = (reply) => fake(ok(4321), (cmd, args, opts) => {
+    seen.push({ cmd, args, opts });
+    return reply instanceof Error ? Promise.reject(reply) : reply;
+  }, { nativeWindows: true });
+
+  assert.deepEqual(await background("t1", null, winRun({ code: 0, stdout: "[]", stderr: "" })), []);
+  assert.equal(seen[0].cmd, "powershell.exe");
+  assert.match(seen[0].args.join(" "), /ParentProcessId = 4321/);
+
+  assert.deepEqual(await background("t1", null, winRun({ code: 0, stdout: '["node.exe","python.exe"]', stderr: "" })), ["node.exe (background)", "python.exe (background)"]);
+
+  for (const bad of [
+    { code: 1, stdout: "", stderr: "failed" },
+    { code: 0, stdout: "not json", stderr: "" },
+    { code: 0, stdout: "{}", stderr: "" },
+    { code: 0, stdout: '[""]', stderr: "" },
+    new Error("no powershell"),
+  ]) {
+    assert.deepEqual(await background("t1", null, winRun(bad)), [UNCHECKED]);
+  }
+
+  seen.length = 0;
+  assert.deepEqual(await background("t1", "linux-box", winRun({ code: 1, stdout: "", stderr: "" })), []);
+  assert.equal(seen[0].cmd, "pgrep");
+  assert.equal(seen[0].opts.on, "linux-box");
 });
 
 test("a failed or odd probe asks instead of closing", async () => {
