@@ -10,7 +10,16 @@ import { pathToFileURL } from 'node:url';
 import * as mine from './pace.js';
 
 const SL = path.join(os.homedir(), '.claude', 'statusline', 'statusline.mjs');
-const has = fs.existsSync(SL) && process.env.CLAUDE_DAY_START_HOUR === undefined;
+const found = fs.existsSync(SL) && process.env.CLAUDE_DAY_START_HOUR === undefined;
+// Another statusline can be at that path. Its text is read for the functions compared here before
+// it is imported: importing a statusline runs it, and one that reads its JSON from stdin never
+// ends under `node --test`.
+const NAMES = ['getPace', 'paceVerdict', 'formatBudget', 'usableMsBetween', 'addUsableMs', 'getBurn'];
+function exportsAll(source) {
+  const lists = [...source.matchAll(/export\s*\{([^}]*)\}/g)].map((m) => m[1]).join(',');
+  return NAMES.every((n) => new RegExp(`\\b${n}\\b`).test(lists) || new RegExp(`export\\s+(?:async\\s+)?(?:function|const|let)\\s+${n}\\b`).test(source));
+}
+const has = found && exportsAll(fs.readFileSync(SL, 'utf8'));
 const theirs = has ? await import(pathToFileURL(SL).href) : null;
 
 // A small deterministic random walk over a few weeks, clock changes included.

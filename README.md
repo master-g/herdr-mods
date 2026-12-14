@@ -37,7 +37,7 @@ has an agent (in any status: an idle one may still have work or background tasks
 than the shell, or a shell with background jobs (its child processes). Then Herdr's confirm dialog lists what's running.
 Only the key is guarded: the tab bar's ×, menus and the picker close without asking.
 
-**`layouts/personal.json`**: Herdr's `main` layout (0.1.18) with Git Panel in the Changes panel and Agent Usage's widget
+**`layouts/personal.json`**: Herdr's `main` layout (0.1.21) with Git Panel in the Changes panel and Agent Usage's widget
 at the top of the sidebar.
 
 ## Install
@@ -67,8 +67,9 @@ Needs Herdr App, git and Node 18+. Moshi's `moshi` CLI (moshi-hook) is optional:
   changes are the Moshi section of `collect.mjs`, `otherWindows` and `widgetRows` in `limits.js`, `askMoshi` and
   `hidden` in `glance.js`, `reading()` and `hiddenLine()` in `main.js`, and `others` in `reduce.js`'s `prepare`; for
   Antigravity, the Antigravity section and `spend` in `collect.mjs`, `CHARTS`, `limitOf` and the model `groups` in
-  `reduce.js`, and `agentOf`, `weekly()`, `chartTitle()` and `models()` in `main.js`. Already taken from upstream after a611f0b: c3cfeac's
-  `await cx.sleep(0)` in `main.js`.
+  `reduce.js`, and `agentOf`, `weekly()`, `chartTitle()` and `models()` in `main.js`. Already taken from upstream after
+  a611f0b: `c3cfeac`'s `await cx.sleep(0)` in `main.js`, `sh.js` (`c726e55` / `d744c8a`) for `glance.js` on Windows,
+  plus `969f9c6`, `4177b04` (POSIX paths), `87847ea`, `9ad2e60`, `f486492` and `2ea33a1`.
 
 ## License
 

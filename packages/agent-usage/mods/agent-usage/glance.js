@@ -20,6 +20,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { readTextFile, writeTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, notify, window as app } from "herdr";
 import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor, agentName, dur, hiddenEntry, hiddenName, isHidden } from "./limits.js";
 import { WEEK_MS } from "./pace.js";
+import { sh } from "./sh.js";
 
 const CACHE = () => `${home()}/.claude/statusline/.usage-cache.json`;
 const COLLECT = () => `${appHome()}/mods/agent-usage/collect.mjs`;
@@ -235,7 +236,7 @@ export default class Glance {
   async readCodex() {
     let file = null, snap = shared(DASHBOARD_LIMITS)?.codex ?? null;
     try {
-      const r = await exec("sh", ["-c", CODEX_READ, "sh", CODEX_SESSIONS()], { timeout: 5000 });
+      const r = await sh(["-c", CODEX_READ, "sh", CODEX_SESSIONS()], { timeout: 5000 });
       if (r.code === 0 && r.stdout.trim()) file = codexLast(r.stdout);
     } catch {}
     if (!snap) {
@@ -343,11 +344,14 @@ export default class Glance {
   }
 
   rail(t, rows) {
-    const el = v_flex().id("usage-rail").flex_1().w_full().items_center().justify_center().gap(2).cursor_pointer()
+    const el = v_flex().id("usage-rail").flex_1().min_h(0).w_full().items_center().gap(2).cursor_pointer()
       .hover((st) => st.bg(t.hover)).on_click(() => this.open());
+    const avail = (find(layout(), "agent-usage")?.size?.px ?? 140) - 20;
+    if (rows.length * 18 > avail) el.overflow_y_scroll();
+    else el.justify_center();
     if (!rows.length) return el.child(div().text_size(11.5).text_color(t.dim).child("—"));
     for (const x of rows) {
-      el.child(v_flex().id(`usage-rail-${x.agent}`).items_center().tooltip(this.tip(x)).on_mouse_down("right", (_e, cx) => this.hide(x, cx))
+      el.child(v_flex().id(`usage-rail-${x.agent}`).flex_none().items_center().tooltip(this.tip(x)).on_mouse_down("right", (_e, cx) => this.hide(x, cx))
         .child(h_flex().gap(2).items_center().h(14)
           .child(agentIcon(x.agent, 10))
           .child(div().font_family(MONO()).text_size(10.5).font_semibold().text_color(x.old ? t.dim : levelColor(x.level, t)).child(`${x.pct}%`)))

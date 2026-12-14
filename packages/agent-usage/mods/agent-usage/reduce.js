@@ -78,8 +78,9 @@ export function tokens(v) {
 
 // A weekly window that ends at `resets`, as its days: "9–15 Nov", "30 Nov – 6 Dec". Its last
 // day is the one 12 hours before the reset (a reset on Sunday morning ends the week on Saturday).
-export function weekSpan(resets) {
-  const a = new Date(resets - 7 * DAY_MS), b = new Date(resets - 12 * 3_600_000);
+// A week that `ended` early (a Codex window cut short) ends on that day instead.
+export function weekSpan(resets, ended) {
+  const a = new Date(resets - 7 * DAY_MS), b = new Date(ended ?? resets - 12 * 3_600_000);
   if (a.getMonth() === b.getMonth()) return `${a.getDate()}–${b.getDate()} ${MONTHS[b.getMonth()]}`;
   return `${a.getDate()} ${MONTHS[a.getMonth()]} – ${b.getDate()} ${MONTHS[b.getMonth()]}`;
 }
@@ -93,6 +94,14 @@ const round2 = (v) => Math.round(v * 100) / 100;
 function scratch(p) { return SCRATCH.some((s) => p.startsWith(s) || p === s.slice(0, -1)); }
 function base(p) { const s = p.replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i >= 0 ? s.slice(i + 1) || s : s; }
 function parent(p) { const s = p.replace(/\/+$/, ""); const i = s.lastIndexOf("/"); return i > 0 ? base(s.slice(0, i)) : ""; }
+function above(p) { return p.replace(/\/+$/, "").split("/").slice(0, -1).filter(Boolean).reverse(); }
+function apart(list) {
+  const ups = list.map((x) => above(x.path));
+  const most = Math.max(...ups.map((u) => u.length));
+  let n = 1;
+  while (n < most && new Set(ups.map((u) => u.slice(0, n).join("/"))).size < list.length) n++;
+  return ups.map((u) => u.slice(0, n).reverse().join("/"));
+}
 
 // docs: [{ machine: null | name, doc }], every one that answered.
 export function prepare(docs, now) {
@@ -191,13 +200,26 @@ export function prepare(docs, now) {
     recent.clear();
     for (const [k, v] of merged) recent.set(k, v);
   }
-  // A name shared by two projects gets its parent folder, or its machine, beside it.
+  // A name shared by two projects gets what tells them apart beside it: the parent folder when
+  // every parent differs. Else, for those on one machine, as many folders above as differ (`dim`),
+  // and the machine when they are not all on one (`far`, set only here). The machine is named by
+  // the dialog, which knows what this computer is called, so no name of it is written here.
   const byName = new Map();
-  for (const pr of projects.values()) { const l = byName.get(pr.name) ?? []; l.push(pr); byName.set(pr.name, l); }
+  for (const pr of projects.values()) {
+    if (pr.key === SCRATCH_KEY) continue;
+    const l = byName.get(pr.name) ?? []; l.push(pr); byName.set(pr.name, l);
+  }
+  const scratchName = projects.get(SCRATCH_KEY)?.name;
   for (const l of byName.values()) {
-    if (l.length < 2) continue;
-    const parents = new Set(l.map((x) => x.parent));
-    for (const x of l) x.dim = parents.size === l.length ? x.parent : (x.machine ?? "this Mac");
+    if (l.length + (l[0].name === scratchName ? 1 : 0) < 2) continue;
+    if (new Set(l.map((x) => x.parent)).size === l.length) { for (const x of l) x.dim = x.parent; continue; }
+    const far = new Set(l.map((x) => x.machine)).size > 1;
+    const byMachine = new Map();
+    for (const x of l) { const near = byMachine.get(x.machine) ?? []; near.push(x); byMachine.set(x.machine, near); }
+    for (const near of byMachine.values()) {
+      const marks = near.length > 1 ? apart(near) : [""];
+      near.forEach((x, i) => { x.dim = marks[i]; x.far = far; });
+    }
   }
   top.sort((a, b) => b.tok - a.tok);
   // blocked: OrbStack's volumes did not answer on some machine (collector v1).
@@ -276,7 +298,12 @@ export function weekView(data, now, agent = "claude") {
   const week = lim?.week;
   const earlier = (Array.isArray(lim?.weeks) ? lim.weeks : [])
     .filter((w) => w && typeof w.peak === "number" && (!week?.resets || w.resets < week.resets - 3 * HOUR_MS))
-    .sort((a, b) => b.resets - a.resets).slice(0, 6).reverse().map((w) => ({ resets: w.resets, peak: w.peak }));
+    .sort((a, b) => b.resets - a.resets)
+    .map((w, i, all) => {
+      const next = (i ? all[i - 1].resets : week?.resets ?? NaN) - WEEK_MS;
+      return { resets: w.resets, peak: w.peak, ...(next < w.resets - 3 * HOUR_MS && { ended: next }) };
+    })
+    .slice(0, 6).reverse();
   // Without a reading the projects of the last seven days still get their colors.
   if (!week || week.pct == null || !week.resets || week.resets <= now) {
     const rows = windowRows(data, agent, now - WEEK_MS, now);

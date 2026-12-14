@@ -122,6 +122,7 @@ function ago(ms, now) {
   if (m < 24 * 60) return `${Math.floor(m / 60)} h ago`;
   return `on ${dayWord(ms, now)} ${clock(ms)}`;
 }
+const early = (ms) => (ms < 48 * 3_600_000 ? `${Math.max(1, Math.round(ms / 3_600_000))} h` : `${Math.round(ms / 86_400_000)} days`);
 const commas = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 // "$4,818"; under a dollar "<$1"; "≈" when `est`, the estimated part, is 5% of it or more.
 function money(v, est) {
@@ -708,7 +709,8 @@ export default class Usage extends View {
   headline(t, lay) {
     const notes = this.reading().verdicts;
     const row = (lay.stackNotes ? v_flex() : h_flex()).flex_none().min_h(lay.headlineH)
-      .px(PAD).pt(6).pb(10).gap(lay.stackNotes ? 8 : CHART_GAP);
+      .px(PAD).pt(6).pb(10).gap(lay.stackNotes ? 8 : CHART_GAP)
+      .when(!lay.stackNotes, (d) => d.items_start());
     const size = lay.stackNotes ? 19 : lay.W >= 1100 ? HEADLINE : 22;
     const draw = (v) => {
       const stale = v.agent === "claude" && (this.age() ?? 0) > STALE_DIM;
@@ -1340,7 +1342,7 @@ export default class Usage extends View {
 
   title(text, right, t) {
     const el = h_flex().flex_none().h(22).mb(6).items_center().child(div().flex_1().text_size(SECTION).font_semibold().child(text));
-    if (right) el.child(div().text_size(LABEL).text_color(t.dim).child(right));
+    if (right) el.child(div().min_w(0).truncate().text_size(LABEL).text_color(t.dim).child(right));
     return el;
   }
 
@@ -1385,7 +1387,8 @@ export default class Usage extends View {
         .child(div().id(`usage-pt-${i}`).when(keep, (d) => d.flex_none()).when(!keep, (d) => d.min_w(0).truncate()).text_color(dim ? t.muted : t.foreground)
           .when(linked, (d) => d.cursor_pointer().hover((st) => st.underline()).on_click((_e, cx) => { cx.stop_propagation(); this.goTo(p.key); }))
           .child(nm));
-      if (pr.dim && (count.get(pr.name) ?? 0) >= 2) name.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(pr.dim));
+      const mark = [pr.dim, pr.far ? this.machineName(pr.machine) : ""].filter(Boolean).join(", ");
+      if (mark && (count.get(pr.name) ?? 0) >= 2) name.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(mark));
       const row = h_flex().id(`usage-p-${i}`).flex_none().h(ROW_H).gap(8).px(6).items_center().rounded(4).cursor_pointer().text_size(BODY)
         .child(name).child(this.spark(rv, p.key, t));
       list.child(this.figures(t, row, { T: p.T, cost: p.cost, est: p.est, part: p.share })
@@ -1723,10 +1726,7 @@ export default class Usage extends View {
     // twice as tall, so the block is as tall with one agent as with two.
     let ew = null;
     if (groups.length) {
-      // The hovered week's days and peak, at the title's right end: a line reserved already.
-      const hw = this.hoverWeek;
-      const said = hw ? `${groups.length > 1 ? `${AGENTS[hw.agent]}, ` : ""}${weekSpan(hw.resets)}: ${hw.peak >= 100 ? "ran dry" : `${Math.round(hw.peak)}%`}` : null;
-      ew = v_flex().flex_1().min_w(0).child(this.title("Earlier weeks", said, t));
+      ew = v_flex().flex_1().min_w(0).child(this.title("Earlier weeks", null, t));
       const h = groups.length === 1 ? 2 * EARLIER_H + 8 : EARLIER_H;
       // One pitch for both rows, from the room between the label and the percentage and the
       // longer row, so the rows' weeks line up from the newest.
@@ -1734,6 +1734,7 @@ export default class Usage extends View {
       const most = Math.min(Math.max(...groups.map(([, e]) => e.length)), Math.floor(areaW / EARLIER_PITCH_MIN));
       const pitch = Math.min(areaW / most, EARLIER_BAR_MAX / 0.7);
       groups.forEach(([agent, earlier], i) => ew.child(this.earlierWeeks(t, agent, earlier.slice(-most), h, pitch).when(i > 0, (d) => d.mt(8))));
+      ew.child(div().mt(5).min_h(14).line_height("14px").text_size(LABEL).text_color(t.dim).child(this.earlierWords(groups.length)));
     }
     if (lay.yearOne) {
       const row = h_flex().items_start().gap(YEAR_GAP).child(cal).child(recs);
@@ -1748,22 +1749,25 @@ export default class Usage extends View {
   // An agent's weeks before this one, oldest left, on one scale to 100%, colored by where they
   // ended, `h` px tall, `pitch` apart, the newest against the percentage. A week that ran dry
   // has a cap in the foreground color on its bar, so it doesn't differ from a tight one by color
-  // alone. The pointer on a week names it in the title (hoverWeek).
+  // alone. A Codex week whose reset moved, so it ended before its week was out (`ended`), has a
+  // dashed outline over its slot. The pointer on a week names it under the bars (hoverWeek).
   earlierWeeks(t, agent, shown, h, pitch) {
     const bw = Math.max(4, Math.min(EARLIER_BAR_MAX, Math.round(pitch * 0.7)));
     // Each week a bar on a track of the full height, so a low week reads as low.
     const area = div().relative().h(h).w(Math.ceil(shown.length * pitch)).flex_none();
     shown.forEach((wk, i) => {
-      const v = Math.max(2, Math.min(100, wk.peak) / 100 * h);
+      const o = wk.ended ? 2 : 0, fw = bw - 2 * o, fh = h - 2 * o;
+      const v = Math.max(2, Math.min(100, wk.peak) / 100 * fh);
       const on = this.hoverWeek?.agent === agent && this.hoverWeek?.resets === wk.resets;
       const bar = div().id(`usage-ew-${agent}-${i}`).absolute().left(Math.round(i * pitch + (pitch - bw))).top(0).w(bw).h(h)
         .on_hover((hov, cx) => {
-          if (hov) { if (!on) { this.hoverWeek = { agent, resets: wk.resets, peak: wk.peak }; cx.notify(); } }
+          if (hov) { if (!on) { this.hoverWeek = { agent, resets: wk.resets, peak: wk.peak, ended: wk.ended }; cx.notify(); } }
           else if (this.hoverWeek?.agent === agent && this.hoverWeek?.resets === wk.resets) { this.hoverWeek = null; cx.notify(); }
         })
-        .child(div().absolute().left(0).top(0).w(bw).h(h).rounded(1.5).bg(on ? t.selected : t.hover))
-        .child(div().absolute().left(0).top(h - v).w(bw).h(v).rounded(1.5).bg(levelColor(endLevel(wk.peak), t)));
-      if (wk.peak >= 100) bar.child(div().absolute().left(0).top(0).w(bw).h(2).rounded_t(1.5).bg(t.foreground));
+        .child(div().absolute().left(0).top(0).w(bw).h(h).rounded(1.5).bg(on ? t.selected : t.hover)
+          .when(o > 0, (d) => d.border(1).border_dashed().border_color(t.muted)))
+        .child(div().absolute().left(o).top(o + fh - v).w(fw).h(v).rounded(1.5).bg(levelColor(endLevel(wk.peak), t)));
+      if (wk.peak >= 100) bar.child(div().absolute().left(o).top(o).w(fw).h(2).rounded_t(1.5).bg(t.foreground));
       area.child(bar);
     });
     const last = shown[shown.length - 1];
@@ -1772,6 +1776,14 @@ export default class Usage extends View {
       .child(div().flex_1().min_w(8))
       .child(area)
       .child(div().w(EARLIER_PCT).ml(6).flex_none().text_right().text_color(t.dim).font_family(MONO).child(`${Math.round(last.peak)}%`));
+  }
+
+  earlierWords(rows) {
+    const hw = this.hoverWeek;
+    if (!hw) return "";
+    const peak = hw.peak >= 100 ? "ran dry" : `${Math.round(hw.peak)}%`;
+    const who = rows > 1 ? `${AGENTS[hw.agent]}, ` : "";
+    return `${who}${weekSpan(hw.resets, hw.ended)}: ${peak}${hw.ended ? `, reset ${early(hw.resets - hw.ended)} early` : ""}`;
   }
 
   dayWords(y, i) {

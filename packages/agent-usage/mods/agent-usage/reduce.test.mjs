@@ -59,7 +59,50 @@ test('scratch folders are one project; a name two machines share gets the machin
   assert.ok(data.projects[SCRATCH_KEY]);
   const as = Object.values(data.projects).filter((p) => p.name === 'a');
   assert.equal(as.length, 2);
-  assert.deepEqual(as.map((p) => p.dim).sort(), ['server', 'this Mac']);
+  assert.deepEqual(as.map((p) => [p.machine, p.dim, p.far]), [[null, '', true], ['server', '', true]]);
+});
+
+const marks = (...docs) => {
+  const d = prepare(docs.map(([machine, ...paths]) => ({ machine, doc: { tz: here.tz, limits: here.limits, sessions: [], rows: paths.map((project) => row({ d: day(0), h: 10, project })) } })), now);
+  return Object.values(d.projects).filter((p) => p.key !== SCRATCH_KEY).map((p) => [p.machine, p.path, p.dim, p.far ?? false]);
+};
+
+test('two projects of one name: the parent folder where every parent differs', () => {
+  assert.deepEqual(marks([null, '/srv/work/app', '/srv/play/app', '/srv/play/site']),
+    [[null, '/srv/work/app', 'work', false], [null, '/srv/play/app', 'play', false], [null, '/srv/play/site', '', false]]);
+  assert.deepEqual(marks([null, '/srv/work/app'], ['server', '/srv/play/app']),
+    [[null, '/srv/work/app', 'work', false], ['server', '/srv/play/app', 'play', false]]);
+});
+
+test('two projects of one name and one parent on this computer: the folders above, as far as they differ', () => {
+  assert.deepEqual(marks([null, '/srv/one/code/app', '/srv/two/code/app']),
+    [[null, '/srv/one/code/app', 'one/code', false], [null, '/srv/two/code/app', 'two/code', false]]);
+  assert.deepEqual(marks([null, '/a/x/y/code/app', '/b/x/y/code/app', '/b/x/z/code/app']).map((m) => m[2]),
+    ['a/x/y/code', 'b/x/y/code', 'b/x/z/code']);
+  assert.deepEqual(marks([null, '/srv/code/app', '/srv/old/code/app']).map((m) => m[2]), ['srv/code', 'old/code']);
+  assert.deepEqual(marks([null, '/srv/Code/app', '/srv/code/app']).map((m) => m[2]), ['Code', 'code']);
+});
+
+test('projects of one name on several machines: the machine, and the folders only where one machine has two', () => {
+  assert.deepEqual(marks([null, '/srv/one/code/app', '/srv/two/code/app'], ['server', '/home/u/code/app']), [
+    [null, '/srv/one/code/app', 'one/code', true], [null, '/srv/two/code/app', 'two/code', true], ['server', '/home/u/code/app', '', true]]);
+  const four = marks([null, '/srv/one/code/app', '/srv/two/code/app'], ['server', '/srv/one/code/app', '/srv/two/code/app']);
+  assert.deepEqual(four.map((m) => [m[0], m[2], m[3]]), [[null, 'one/code', true], [null, 'two/code', true], ['server', 'one/code', true], ['server', 'two/code', true]]);
+  assert.equal(new Set(four.map((m) => m[0] + '|' + m[2])).size, 4);
+});
+
+test('a folder named "Other folders" beside the scratch row: no mark for the row, and nothing thrown', () => {
+  const d = prepare([
+    { machine: null, doc: { tz: here.tz, limits: here.limits, sessions: [], rows: ['/private/tmp/x', '/srv/a/x/Other folders'].map((project) => row({ d: day(0), h: 10, project })) } },
+    { machine: 'server', doc: { tz: here.tz, limits: here.limits, sessions: [], rows: [row({ d: day(0), h: 10, project: '/srv/b/x/Other folders' })] } },
+  ], now);
+  assert.equal(d.projects[SCRATCH_KEY].dim, '');
+  assert.deepEqual(Object.values(d.projects).filter((p) => p.key !== SCRATCH_KEY).map((p) => [p.machine, p.dim, p.far]),
+    [[null, '', true], ['server', '', true]]);
+  const lone = prepare([{ machine: null, doc: { tz: here.tz, limits: here.limits, sessions: [], rows: ['/private/tmp/x', '/srv/a/x/Other folders'].map((project) => row({ d: day(0), h: 10, project })) } }], now);
+  assert.equal(lone.projects[SCRATCH_KEY].dim, '');
+  assert.equal(lone.projects['\n/srv/a/x/Other folders'].dim, 'x');
+  assert.deepEqual(marks([null, '/srv/a/x/Other folders', '/srv/a/x/site']).map((m) => m[2]), ['', '']);
 });
 
 test('the week: the used band ends at the limit, the even pace runs 0 to 100', () => {
@@ -213,6 +256,18 @@ test('the colors: the limits\' claims first, then the range\'s own biggest, six 
   assert.equal(rangeView(data, 'month', null, now, ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7']).segKeys.length, 6);
 });
 
+test('Codex\'s earlier weeks: a week cut short by the next window is marked, a gap is not', () => {
+  const D = 86_400_000;
+  const weeks = [{ resets: resets - 5 * D, peak: 13 }, { resets: resets - 12 * D, peak: 100 }, { resets: resets - 29 * D, peak: 4 }, { resets: resets - 31 * D, peak: 7 }];
+  const d = prepare([{ machine: null, doc: { ...here, limits: { ...here.limits, codex: { ...here.limits.codex, weeks } } } }], now);
+  assert.deepEqual(weekView(d, now, 'codex').earlier, [
+    { resets: resets - 31 * D, peak: 7, ended: resets - 36 * D },
+    { resets: resets - 29 * D, peak: 4 },
+    { resets: resets - 12 * D, peak: 100 },
+    { resets: resets - 5 * D, peak: 13, ended: resets - 7 * D },
+  ]);
+});
+
 test('Codex\'s week: its own trail, its estimate as the weight, its earlier weeks', () => {
   const rows = [
     row({ d: day(0), h: 10, agent: 'codex', model: 'gpt-5.5', project: '/fixtures/u/c', cost: 4, est: true, tk: 4000 }),
@@ -312,6 +367,8 @@ test('tokens: a value that rounds to 1000 of a unit is said in the next one', ()
 test('weekSpan: the days of a weekly window', () => {
   assert.equal(weekSpan(new Date(2026, 10, 16, 6, 0).getTime()), '9–15 Nov');
   assert.equal(weekSpan(new Date(2026, 11, 7, 6, 0).getTime()), '30 Nov – 6 Dec');
+  assert.equal(weekSpan(new Date(2026, 10, 29, 16, 0).getTime(), new Date(2026, 10, 28, 22, 0).getTime()), '22–28 Nov');
+  assert.equal(weekSpan(new Date(2026, 11, 9, 8, 0).getTime(), new Date(2026, 11, 3, 8, 0).getTime()), '2–3 Dec');
 });
 
 test('an agent other than Claude and Codex (Antigravity) keeps its own name: models, sessions, the last hour', () => {
