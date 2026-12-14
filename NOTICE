@@ -17,5 +17,5 @@ It also includes a file derived from Herdr (https://herdr.dev), which is
 licensed under the Apache License, Version 2.0:
 
 - layouts/personal.json is a modified copy of Herdr's `main` layout (version
-  0.1.18). Its Changes block shows `git-panel` instead of `changes`, and its
-  sidebar has an `agent-usage` block under the brand.
+  0.1.21). Its Changes block shows `git-panel` instead of `changes`, and its
+  sidebar has an `agent-usage` block under `sidebar-top`.
