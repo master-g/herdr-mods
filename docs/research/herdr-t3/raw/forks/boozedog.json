@@ -1,0 +1,58 @@
+{
+  "files_truncated": false,
+  "commits_truncated": false,
+  "ahead_by": 1,
+  "behind_by": 66,
+  "status": "diverged",
+  "commits": [
+    {
+      "sha": "cd9dcdcc",
+      "date": "2026-11-15T15:59:44Z",
+      "message": "Add a Lazygit page beside Files\n\nFiles follows the space's live pane directory instead of the recorded start folder. The right panel gains a Lazygit page that keeps one panel-only lazygit terminal and restarts it when that directory changes."
+    }
+  ],
+  "files": [
+    {
+      "filename": "layouts/herdr-t3.json",
+      "status": "modified",
+      "additions": 10,
+      "deletions": 1,
+      "patch": "@@ -185,7 +185,16 @@\n           \"background\": \"background\",\n           \"radius\": 8,\n           \"children\": [\n-            { \"id\": \"files\", \"type\": \"block\", \"content\": { \"mod\": \"t3-files\" } }\n+            { \"id\": \"files\", \"type\": \"block\", \"content\": { \"mod\": \"t3-files\" } },\n+            {\n+              \"id\": \"lazygit\",\n+              \"type\": \"column\",\n+              \"resizable\": false,\n+              \"children\": [\n+                { \"id\": \"lazygit-ctl\", \"type\": \"block\", \"size\": { \"px\": 0 }, \"content\": { \"mod\": \"t3-lazygit\" } },\n+                { \"id\": \"lazygit-term\", \"type\": \"block\", \"size\": { \"weight\": 1 }, \"content\": { \"terminal\": \"pending\" } }\n+              ]\n+            }\n           ]\n         },\n         { \"id\": \"panel-bottom-inset\", \"type\": \"row\", \"size\": { \"px\": 8 }, \"children\": [] }"
+    },
+    {
+      "filename": "mods/t3-chrome/icons/git-branch.svg",
+      "status": "added",
+      "additions": 16,
+      "deletions": 0,
+      "patch": "@@ -0,0 +1,16 @@\n+<svg\n+  class=\"lucide lucide-git-branch\"\n+  xmlns=\"http://www.w3.org/2000/svg\"\n+  width=\"24\"\n+  height=\"24\"\n+  viewBox=\"0 0 24 24\"\n+  fill=\"none\"\n+  stroke=\"currentColor\"\n+  stroke-width=\"1.75\"\n+  stroke-linecap=\"round\"\n+  stroke-linejoin=\"round\"\n+>\n+  <path d=\"M15 6a9 9 0 0 0-9 9V3\" />\n+  <circle cx=\"18\" cy=\"6\" r=\"3\" />\n+  <circle cx=\"6\" cy=\"18\" r=\"3\" />\n+</svg>"
+    },
+    {
+      "filename": "mods/t3-chrome/main.js",
+      "status": "modified",
+      "additions": 1,
+      "deletions": 1,
+      "patch": "@@ -11,7 +11,7 @@ import { button as drawButton, radiusOf } from \"./button.js\";\n \n // The space panel's pages (docs/adr/0011), as its stack has them: a page the layout lacks has no tab.\n // Review wears pulls.review's own mark, as the Review bar does: a review, not a git command. In its colors, so an image.\n-const PAGES = { files: [\"Files\", \"folder-tree\"], review: [\"Review\", \"pulls-review\", true] };\n+const PAGES = { files: [\"Files\", \"folder-tree\"], lazygit: [\"Lazygit\", \"git-branch\"], review: [\"Review\", \"pulls-review\", true] };\n \n // The sidebar shows either Lists (Spaces and Agents) or the Inbox (t3-inbox): a stack in the layout.\n const inboxShown = () => sidebarParts(layout()).stack?.active === \"inbox\";"
+    },
+    {
+      "filename": "mods/t3-files/main.js",
+      "status": "modified",
+      "additions": 12,
+      "deletions": 3,
+      "patch": "@@ -3,7 +3,7 @@\n // One copy serves every space, here or on another machine: what each one shows is kept by its id.\n import { View, div, svg, image } from \"gpui-kit\";\n import { v_flex, h_flex, InputState, Input, Editor, EditorState, TextView } from \"gpui-base\";\n-import { spaces, nextCommand, exec, readTextFile, theme, settings, shared, setShared, appHome, window } from \"herdr\";\n+import { spaces, panes, focused, nextCommand, exec, readTextFile, theme, settings, shared, setShared, appHome, window } from \"herdr\";\n import * as fs from \"fs/promises\";\n import uFuzzy from \"./vendor/ufuzzy.js\";\n import { panelState, hidePanel } from \"./panel.js\";\n@@ -34,9 +34,17 @@ const GIT = [\"--no-optional-locks\", \"-c\", \"core.fsmonitor=false\"]; // keep reads\n const count = (n) => String(n).replace(/\\B(?=(\\d{3})+(?!\\d))/g, \",\");\n const zoom = () => Number(settings()?.zoom) || 1;\n \n+// The space's recorded start folder can lag the terminals. Prefer a live pane in it.\n+function rootOf(sp) {\n+  const tabs = new Set((sp.tabs ?? []).map((t) => t.id));\n+  const live = panes().filter((p) => p.cwd && tabs.has(p.tab));\n+  const id = focused()?.pane;\n+  return live.find((p) => p.pane === id)?.cwd || live.find((p) => p.focused)?.cwd || live[0]?.cwd || sp.folder;\n+}\n+\n // What one space's page knows and shows.\n function blank(sp) {\n-  return { id: sp.id, root: sp.folder, on: sp.machine ?? null, git: undefined, entries: new Map(), expanded: new Set(), ignored: new Set(),\n+  return { id: sp.id, root: sp.root ?? rootOf(sp), on: sp.machine ?? null, git: undefined, entries: new Map(), expanded: new Set(), ignored: new Set(),\n     marks: new Map(), dirs: new Set(), version: 0, file: null, view: null, lit: null, focus: null, query: \"\", at: -1, results: null, total: 0, paths: null };\n }\n \n@@ -87,7 +95,8 @@ export default class Files extends View {\n   // they read; older ones only how they were being read, and read again when back.\n   stateFor(sp) {\n     let st = this.states.get(sp.id);\n-    if (!st || st.root !== sp.folder || st.on !== (sp.machine ?? null)) { if (st) this.drop(st); st = blank(sp); }\n+    const root = rootOf(sp);\n+    if (!st || st.root !== root || st.on !== (sp.machine ?? null)) { if (st) this.drop(st); st = blank({ ...sp, root }); }\n     else if ([...this.states.keys()].at(-1) === sp.id) return st;\n     this.states.delete(sp.id);\n     this.states.set(sp.id, st);"
+    },
+    {
+      "filename": "mods/t3-lazygit/main.js",
+      "status": "added",
+      "additions": 84,
+      "deletions": 0,
+      "patch": "@@ -0,0 +1,84 @@\n+// Keeps one lazygit terminal in the space panel, beside Files. It is not a tab:\n+// no herdr.space label, shown only by the layout's lazygit-term block.\n+import { View, div } from \"gpui-kit\";\n+import { focused, hc, panes, readTextFile, spaces, writeTextFile, appHome, terminals } from \"herdr\";\n+\n+const NAME = \"panel-lazygit\";\n+const LABEL = \"t3.panel-lazygit\";\n+\n+function wanted() {\n+  const sp = spaces().find((s) => s.active);\n+  if (!sp) return null;\n+  const tabs = new Set((sp.tabs ?? []).map((t) => t.id));\n+  const live = panes().filter((p) => p.cwd && tabs.has(p.tab));\n+  const id = focused()?.pane;\n+  const cwd = live.find((p) => p.pane === id)?.cwd || live.find((p) => p.focused)?.cwd || live[0]?.cwd || sp.folder;\n+  return cwd ? { cwd, on: sp.machine ?? null } : null;\n+}\n+\n+function marked(t) {\n+  const labels = t?.labels;\n+  if (!labels) return t?.name === NAME;\n+  if (Array.isArray(labels)) return labels.some((x) => x === `${LABEL}=1` || x?.key === LABEL);\n+  return labels[LABEL] === \"1\" || t?.name === NAME;\n+}\n+\n+function current() {\n+  return terminals().find((t) => t.state === \"live\" && marked(t)) ?? null;\n+}\n+\n+async function point(address) {\n+  const file = `${appHome()}/layouts/herdr-t3.json`;\n+  const before = await readTextFile(file);\n+  if (!before) return;\n+  const re = /(\"id\"\\s*:\\s*\"lazygit-term\"[\\s\\S]*?\"terminal\"\\s*:\\s*\")[^\"]*(\")/;\n+  if (!re.test(before)) return;\n+  const after = before.replace(re, `$1${address}$2`);\n+  if (after !== before) await writeTextFile(file, after, before);\n+}\n+\n+async function ensure(want) {\n+  const cur = current();\n+  const same = cur && cur.cwd === want.cwd && (cur.agent === \"lazygit\" || cur.argv?.[0] === \"lazygit\")\n+    && (cur.on ?? cur.machine ?? null) === want.on;\n+  if (same) {\n+    await point(cur.address);\n+    return;\n+  }\n+  if (cur?.address) await hc([\"kill\", cur.address]).catch(() => null);\n+  const args = [\"run\", \"--json\", \"--bg\", \"--no-parent\", \"--keep\", \"--name\", NAME, \"--cwd\", want.cwd, \"--label\", `${LABEL}=1`];\n+  if (want.on) args.push(\"--on\", want.on);\n+  args.push(\"--\", \"lazygit\");\n+  const r = await hc(args);\n+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || \"lazygit did not start\").trim());\n+  const address = JSON.parse(r.stdout).address;\n+  if (!address) throw new Error(\"lazygit started without an address\");\n+  await point(address);\n+}\n+\n+export default class LazyGit extends View {\n+  init(_props, cx) {\n+    this.key = \"\";\n+    this.busy = false;\n+    this.sync(cx);\n+  }\n+\n+  sync(cx) {\n+    const want = wanted();\n+    const key = want ? `${want.on ?? \"\"}:${want.cwd}` : \"\";\n+    if (!key || key === this.key || this.busy) return;\n+    this.key = key;\n+    this.busy = true;\n+    cx.spawn(async (cx) => {\n+      try { await ensure(want); }\n+      catch (e) { this.key = \"\"; console.log(String(e)); }\n+      this.busy = false;\n+      cx.notify();\n+    });\n+  }\n+\n+  render(cx) {\n+    this.sync(cx);\n+    return div().id(\"t3-lazygit\");\n+  }\n+}"
+    },
+    {
+      "filename": "mods/t3-lazygit/mod.json",
+      "status": "added",
+      "additions": 1,
+      "deletions": 0,
+      "patch": "@@ -0,0 +1 @@\n+{ \"place\": \"none\", \"title\": \"Lazygit\" }"
+    }
+  ]
+}

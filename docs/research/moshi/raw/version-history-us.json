@@ -1,0 +1,177 @@
+[
+  {
+    "externalVersionId": 896637326,
+    "releaseDate": "2026-12-02",
+    "releaseNotes": "• Chat View lists subagents and background shells in an activity panel\n• Faster replies in CarPlay",
+    "releaseTimestamp": "2026-12-02T21:23:02Z",
+    "versionDisplay": "4.7.2"
+  },
+  {
+    "externalVersionId": 896584948,
+    "releaseDate": "2026-12-01",
+    "releaseNotes": "• CarPlay: Inbox, Read Aloud and approvals in the car\n• Paste or drop any file into the message input\n• Runes work in Chat View (Pro)\n• Holding the Chat View minimap flips through prompts as cards\n• Select part of a code block in Chat View\n• Mac windows get their own Mac Apps tab\n• Opening another tmux, herdr or Rex session reuses the host's card\n• Osewa works without moshi-hook\n• Links in Chat View tables show in the link color\n• Copying from Chat View keeps table line breaks and superscripts\n• Edits made while a message sends are no longer cleared\n• Dictation counts only the audio actually recorded",
+    "releaseTimestamp": "2026-12-01T21:00:02Z",
+    "versionDisplay": "4.7.1"
+  },
+  {
+    "externalVersionId": 896295862,
+    "releaseDate": "2026-11-28",
+    "releaseNotes": "• Read an agent's last reply aloud from its Inbox details\n• Reply to an agent from its Inbox details\n• Read Aloud with ElevenLabs, Gemini or your own voice server (Pro)\n• Failed dictation offers Retry right where it failed\n• Settings › Voice has Dictation and Read Aloud tabs\n• Read Aloud settings sync through iCloud\n• Comment and Reply dialogs put the mic and Send inside the field\n• Long BYOK dictations no longer fail after 60 seconds\n• Switching agents in the Chat View sidebar right after opening works again",
+    "releaseTimestamp": "2026-11-28T17:36:33Z",
+    "versionDisplay": "4.7.0"
+  },
+  {
+    "externalVersionId": 896134058,
+    "releaseDate": "2026-11-26",
+    "releaseNotes": "• Chat View prompt minimap: tap or hold the right edge to jump to a prompt\n• New workspace from a host on Home, and New worktree from a space\n• Comment on selected Chat View text in a composer with dictation\n• Keep Screen On for the agent-focused Home\n• Wide tables in Chat View scroll sideways and open full screen\n• Inbox details show the tmux window name next to its number\n• Failed BYOK dictation shows the provider's reason\n• Apple Watch usage rows show a full-width bar\n• Agent-focused Home marks each host with its connection icon\n• Agents and multiplexers are found on hosts whose login profile breaks sh\n• Herdr Core shows in the picker on Windows hosts\n• Choosing an SSH key no longer sends first-time users back to onboarding\n• Image programs like terminal-browser no longer print as text and take taps again\n• Showing or hiding the keyboard no longer reveals a full-screen app's hidden cursor\n• Picking an agent in the Chat View sidebar no longer switches to the terminal\n• Sent prompts no longer show twice in Chat View\n• Usage bars keep the pace mark early in a window",
+    "releaseTimestamp": "2026-11-26T19:31:15Z",
+    "versionDisplay": "4.6.1"
+  },
+  {
+    "externalVersionId": 896018988,
+    "releaseDate": "2026-11-24",
+    "releaseNotes": "• Runes: draw a stroke on the terminal to run an action\n• One-tap moshi-hook setup when you connect to a host that isn't running it\n• Mute an agent's notifications from its row on Home\n• Moshi Light theme\n• First launch asks whether you use terminals, agents or both\n• Home offers its agent-focused view once a paired host runs agents\n• Unreachable hosts say what may be wrong and offer Retry\n• Usage cards fit longer window labels\n• Paywall shows the full charge before you buy\n• Reopening a connected host from Home no longer starts a second session\n• Code panel can be closed on Dynamic Island iPhones running iOS 27.3",
+    "releaseTimestamp": "2026-11-24T13:49:12Z",
+    "versionDisplay": "4.6.0"
+  },
+  {
+    "externalVersionId": 895633047,
+    "releaseDate": "2026-11-19",
+    "releaseNotes": "• Attach to Herdr Core on Windows hosts\n• Servers shows free and used space per drive\n• Usage sheet remembers its last tab\n• One-finger swipe can switch sessions or spaces, or run a custom shortcut\n• Host notices in Spaces fix the problem: link, pair, get the key or turn on E2EE\n• Apple Watch updates an agent's row when its turn ends, even while your iPhone sleeps\n• Sidebar says when it shows a saved list while waiting for the host\n• Lock screen Live Activities no longer go stale until Moshi opens\n• Apple Watch shows encrypted agents' messages instead of \"Encrypted\"\n• Turning off Live Activities on one device no longer affects your others",
+    "releaseTimestamp": "2026-11-19T19:11:42Z",
+    "versionDisplay": "4.5.1"
+  },
+  {
+    "externalVersionId": 895447559,
+    "releaseDate": "2026-11-17",
+    "releaseNotes": "• Hands-free Siri: tell an agent something, hear its last reply or status, or ask how your agents are doing\n• Send to Agent from Shortcuts, Siri and Spotlight without opening Moshi\n• Dictate a prompt to an agent from Apple Watch\n• Reply to an agent or answer its question from its row on Home\n• Reply to a finished agent from its notification on E2EE hosts\n• Long-press an agent to allow Siri while locked\n• Chat View header and composer fold while you read history\n• Chat View header shows the agent's context left\n• Chat View sends, answers and approvals work while the connection is down\n• BYOK dictation can use ElevenLabs Scribe v3\n• Starting an agent in a space no longer shows a loader on all its agents\n• Home agent rows no longer jump as details arrive",
+    "releaseTimestamp": "2026-11-17T20:37:06Z",
+    "versionDisplay": "4.5.0"
+  },
+  {
+    "externalVersionId": 895043788,
+    "releaseDate": "2026-11-13",
+    "releaseNotes": "• Agent-focused Home: Inbox and Spaces show the agents on all your hosts, chosen in Settings › General › Home\n• First launch asks whether you pair moshi-hook, use SSH or just look around\n• Long-press a space or agent on Home to start an agent, open a tab, rename, see Git or close it\n• Settings › Hosts tests which saved hosts this phone can reach and sign in to\n• Terminal-focused Home can list open sessions as rows\n• Jump To's view toggle sits beside search\n• Chat View file and folder links open in the code panel, even outside git\n• Opening an agent marks it seen on all your devices\n• Long Claude chats no longer spike memory while streaming\n• Sidebar jumps no longer show another workspace's chat\n• Live Activities no longer pile up after a failed token upload\n• Osewa no longer burns CPU on a stuck connection\n• Working spinners no longer drain the battery\n• Chat View's sidebar, file links and code panel work before the terminal connects\n• Swiping scrolls full-screen apps like less and man\n• Inbox no longer reopens a mosh session after its connection switched to Osewa",
+    "releaseTimestamp": "2026-11-13T20:30:46Z",
+    "versionDisplay": "4.4.0"
+  },
+  {
+    "externalVersionId": 894875052,
+    "releaseDate": "2026-11-09",
+    "releaseNotes": "• Usage has a Servers tab with live CPU, memory and network for moshi-hook hosts\n• Chat View shows option previews in agent questions\n• Sub-agents show their model, account and run time in Chat View\n• Use Server IP lets Osewa reach hosts behind an SSH gateway\n• Round header buttons follow your theme\n• Osewa shows what a host command printed when it exits on open\n• Herdr Core sub-agents are indented under their parent in the Sidebar\n• Encrypted notifications name their session\n• Osewa reconnects after a host reboot\n• OmO questions can be answered from Chat View\n• Osewa no longer scrolls from the top when the keyboard toggles or you switch sessions\n• Rex agents opened from Inbox switch to their tab\n• Auto-send Enter runs commands in Codex instead of adding a newline\n• Pasting no longer freezes the app",
+    "releaseTimestamp": "2026-11-09T19:32:45Z",
+    "versionDisplay": "4.3.2"
+  },
+  {
+    "externalVersionId": 894670089,
+    "releaseDate": "2026-11-06",
+    "releaseNotes": "• Pane minimap shows which panes run agents, with titles when expanded\n• Composer keeps a draft per session, including comments\n• Code panel opens on Changes when there are uncommitted edits\n• Code panel keeps its place when closed and reopened\n• Closing an Osewa card ends its host session\n• Osewa no longer leaves stray sessions on the host\n• Hold-to-talk mic stops recording when you let go\n• Move key no longer sticks after release\n• Long model names no longer break the Live Activity layout\n• Chat View Send works on the first tap",
+    "releaseTimestamp": "2026-11-06T16:53:32Z",
+    "versionDisplay": "4.3.1"
+  },
+  {
+    "externalVersionId": 894472573,
+    "releaseDate": "2026-11-04",
+    "releaseNotes": "• Osewa, a new transport you install on the host\n• Chat View follows your terminal swipe settings for windows and panes\n• Switching panes shows a minimap of the window; tap it to pick a pane\n• Tap the Mosh or Osewa badge to see its round trip\n• Session picker lists named herdr-core cores\n• Session cards say when there is no multiplexer session\n• Usage hides accounts not updated in 24 hours",
+    "releaseTimestamp": "2026-11-04T00:53:23Z",
+    "versionDisplay": "4.3.0"
+  },
+  {
+    "externalVersionId": 894331531,
+    "releaseDate": "2026-11-01",
+    "releaseNotes": "• herdr-core support\n• Inbox opens herdr-core agents on their own terminal\n• Chat View follows a Hermes chat after /resume once you send a message",
+    "releaseTimestamp": "2026-11-01T23:31:04Z",
+    "versionDisplay": "4.2.5"
+  },
+  {
+    "externalVersionId": 894286761,
+    "releaseDate": "2026-10-31",
+    "releaseNotes": "• Optional mic button for the terminal toolbar\n• Chat View expands Thinking by default, with a setting to turn it off\n• Web Preview's X closes it instead of minimizing\n• Rex on your Mac keeps its size while Moshi is in the background",
+    "releaseTimestamp": "2026-10-31T18:04:26Z",
+    "versionDisplay": "4.2.4"
+  },
+  {
+    "externalVersionId": 894128983,
+    "releaseDate": "2026-10-29",
+    "releaseNotes": "• Rex sessions keep their scrollback when reattached over SSH or ET\n• Rex sessions fit your screen again when you return to them",
+    "releaseTimestamp": "2026-10-29T16:17:22Z",
+    "versionDisplay": "4.2.3"
+  },
+  {
+    "externalVersionId": 894082720,
+    "releaseDate": "2026-10-28",
+    "releaseNotes": "• Type an address into the Web Preview's new address bar\n• Terminal updated to Ghostty 1.4.0\n• Remote apps like yazi show Kitty graphics\n• Hooks sheet marks hosts without working encryption in orange\n• Hooks sheet warns when a host isn't sending live updates\n• Web Preview's bar hides on pages that scroll inside",
+    "releaseTimestamp": "2026-10-28T18:52:18Z",
+    "versionDisplay": "4.2.2"
+  },
+  {
+    "externalVersionId": 893990943,
+    "releaseDate": "2026-10-28",
+    "releaseNotes": "• Connect With in the connection menu picks a transport for one launch\n• Turn end-to-end encryption on or off from the hooks sheet\n• Session picker opens instantly on end-to-end encrypted hosts\n• Restyled connection and Inbox cards\n• Usage bars mark your pace with a gap\n• Inbox shows Rex session names and opens their pane",
+    "releaseTimestamp": "2026-10-28T01:02:36Z",
+    "versionDisplay": "4.2.1"
+  },
+  {
+    "externalVersionId": 893913987,
+    "releaseDate": "2026-10-27",
+    "releaseNotes": "• Experimental support for Rex\n• Touch mouse drags show the loupe, two-finger tap to right-click\n• Page through Discover Moshi's features\n• Usage and Home update in real time\n• Home search lines up with the header on iPad\n• Agents started from the sidebar open in Chat\n• Chat comes back after Codex /new\n• Chat header names Claude's model consistently",
+    "releaseTimestamp": "2026-10-27T02:52:04Z",
+    "versionDisplay": "4.2.0"
+  },
+  {
+    "externalVersionId": 893790876,
+    "releaseDate": "2026-10-24",
+    "releaseNotes": "• Tap the Chat View approval bar to read the full request\n• Chat View shows charts and diagrams agents draw, and opens them full screen\n• Stop the agent from a Chat View question\n• Change moshi-hook options and restart it from Settings > Hooks\n• Easy Pair and the Home hook sheet show the Windows install\n• Stop in Chat View shows “Interrupting…” right away\n• Prompts with images no longer lose their text\n• Chat View no longer goes missing on some Mosh sessions\n• Keyboard stays up when switching between Chat and Term\n• Comment no longer crashes after switching away from Chat View\n• Chat bubbles no longer blink after opening the app switcher\n• Rewinding Claude works for older prompts and after reconnecting\n• Dictation keeps your own key after the app starts in the background while locked",
+    "releaseTimestamp": "2026-10-24T15:59:01Z",
+    "versionDisplay": "4.1.2"
+  },
+  {
+    "externalVersionId": 893399171,
+    "releaseDate": "2026-10-23",
+    "releaseNotes": "• Verify SSH host keys and warn when one changes\n• End-to-end encryption for the Inbox, approvals, notifications, Live Activities, widgets, and Watch\n• Search and filter the Inbox by agent, host, or project\n• Group the Inbox by status, host, or project on iPhone\n• Allow or Deny waiting prompts from the Inbox list\n• Maximize the Inbox into a full-screen board on iPad and foldables\n• Choose an icon for each connection\n• Switch to Chat View from the composer\n• Session cards show the machine name and icon\n• Open Chat View with Use Composer off\n• Two columns fit side by side on iPhone Duo in portrait\n• Chat composer Send works on the first tap\n• Comment clears the chat selection after quoting it\n• Toasts no longer touch the top edge on iPhone Duo",
+    "releaseTimestamp": "2026-10-23T17:32:42Z",
+    "versionDisplay": "4.1.0"
+  },
+  {
+    "externalVersionId": 893264215,
+    "releaseDate": "2026-10-17",
+    "releaseNotes": "• Forward SSH Agent can offer all your SSH keys and ask before each signature\n• Rewind Claude to an earlier prompt from Chat View\n• Sort tmux sessions by name\n• @ file suggestions forgive typos and list recent edits first\n• Chat View keeps comment chips in one scrolling row\n• Trackpad and mouse drags and right-clicks reach tmux, herdr, and vim\n• @ file suggestions no longer show rows from an older query\n• Chat View hides turns Claude rewound past\n• Chat View quote comments no longer run together\n• Possible crash after an SSH session disconnects",
+    "releaseTimestamp": "2026-10-17T00:17:46Z",
+    "versionDisplay": "4.0.3"
+  },
+  {
+    "externalVersionId": 892970397,
+    "releaseDate": "2026-10-15",
+    "releaseNotes": "• Dictation with your own ElevenLabs, xAI, Gemini, Alibaba Cloud, Mistral, Soniox, or Groq key\n• Even gaps in two-pane layouts on iPad and iPhone Duo\n• Returning to Term from Chat View shows the composer when Use Composer is on\n• Terminal shows Chinese, Japanese, and Korean text while you compose it\n• Automatic app language follows the device language again",
+    "releaseTimestamp": "2026-10-15T21:14:55Z",
+    "versionDisplay": "4.0.2"
+  },
+  {
+    "externalVersionId": 892846701,
+    "releaseDate": "2026-10-12",
+    "releaseNotes": "• Native simulator player with boot, shut down, and reboot\n• Rotate the simulator and set Duo postures from its control bar\n• Chat View shows subagents and their transcripts\n• Answer Claude's questions with your own text in Chat View\n• Usage cards for Z.ai and MiniMax coding plans\n• Bold color in custom terminal themes\n• Drag the side panel to full screen\n• Stop web servers and serve-sims with a long press\n• Chat View marks where Claude compacted the conversation\n• Chat View shows OMP plan proposals as plan cards\n• Landscape layouts keep clear of the camera cutout only on its side\n• Home shows web and simulator icons for every saved host\n• Opened sessions no longer shrink back to Home-card size\n• Chat scrolls in the docked landscape layout\n• Usage no longer crashes on an unknown agent",
+    "releaseTimestamp": "2026-10-12T02:36:29Z",
+    "versionDisplay": "4.0.1"
+  },
+  {
+    "externalVersionId": 892619788,
+    "releaseDate": "2026-10-09",
+    "releaseNotes": "• Usage widgets for the Home Screen and Lock Screen\n• Choose a font for Chat View\n• Chat View shows the branch's PR and CI status\n• Branches tab in the code panel\n• Send Presses Enter setting for the terminal composer\n• Hooks setup for Windows\n• Reorder herdr workspaces from the Sidebar\n• Pull, push, and fetch from a workspace's Git menu in the Sidebar\n• Live previews in Sidebar and Chat View settings\n• Import every style of a font family at once\n• Font features come from the font itself, with previews\n• Discover Moshi shows live previews you can try\n• Comment on chat, diffs, and web previews with a one-line prompt\n• Chat View shows OmO's phased todo list\n• Sidebar shows multi-pane tabs with their pane count\n• Sidebar tree rows no longer repeat the workspace name\n• Settings reorganized around Agents\n• Files shows folders as an expandable tree\n• Chat View shows files a Bash command changed as diffs\n• Usage card shows when usage runs out\n• Smaller Parakeet dictation model; download it once more\n• Chat View links no longer include a sentence-ending period\n• Terminal composer stays above the keyboard after an app-switcher peek\n• Resolved approvals update the Live Activity",
+    "releaseTimestamp": "2026-10-09T15:33:19Z",
+    "versionDisplay": "4.0.0"
+  },
+  {
+    "externalVersionId": 892535583,
+    "releaseDate": "2026-10-05",
+    "releaseNotes": "• Diff Viewer is now a native code panel with Files, Changes, and History\n• Browse, preview, upload, download, rename, and delete files in any folder, with or without git\n• Close All from the Home session card menu\n• Swipe to show or hide the iPad Sidebar and side panel\n• Chat View shows agent-team teammate messages as cards\n• App language follows iOS Settings, system menus included\n• Simulator previews open full screen, fitted to the view\n• Code panel History lists each commit's changed files\n• Image editor opens as a native sheet\n• Diff and web panel buttons also close their panel\n• Dictation shows transcribing right away\n• Faster prompt history sheet\n• Simpler Notifications settings\n• Simulator previews respond to touch again\n• Stale Home session cards expire on their own",
+    "releaseTimestamp": "2026-10-05T12:30:26Z",
+    "versionDisplay": "3.15.6"
+  },
+  {
+    "externalVersionId": 892438102,
+    "releaseDate": "2026-10-04",
+    "releaseNotes": "• Create a herdr worktree from the Sidebar workspace menu\n• Rename agents in the Sidebar\n• SSH two-factor (keyboard-interactive) sign-in\n• Refreshed 1976, 2026, and 2077 app icons\n• Dictation keeps recording while Moshi is in the background\n• Hooks report no longer flags agents you never installed\n• Chat View links pi task updates to their tasks\n• YubiKey connections ask for your PIN and touch only once\n• herdr session picker opens on Windows hosts\n• New connections no longer stall on \"Checking server...\"\n• Web preview matches the page background on more sites",
+    "releaseTimestamp": "2026-10-04T01:11:12Z",
+    "versionDisplay": "3.15.5"
+  }
+]

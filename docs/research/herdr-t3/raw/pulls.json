@@ -1,0 +1,82 @@
+[
+  {
+    "number": 15,
+    "user": "JinJieBeWater",
+    "state": "closed",
+    "merged": true,
+    "head": "JinJieBeWater:perf/static-status-and-rule-fixes",
+    "title": "Use static status icons and reduce idle layout work"
+  },
+  {
+    "number": 13,
+    "user": "Caph-dev",
+    "state": "closed",
+    "merged": true,
+    "head": "Caph-dev:fix/split-keeps-rename",
+    "title": "fix(name): keep a named tab after a split"
+  },
+  {
+    "number": 11,
+    "user": "rstacruz",
+    "state": "closed",
+    "merged": false,
+    "head": "rstacruz:rico/slim-working-rows",
+    "title": "Inbox: slim rows for the Working shelf"
+  },
+  {
+    "number": 9,
+    "user": "rstacruz",
+    "state": "closed",
+    "merged": true,
+    "head": "rstacruz:rico/mark-unread",
+    "title": "Menus: add Mark unread to put an idle agent back to Done"
+  },
+  {
+    "number": 7,
+    "user": "Caph-dev",
+    "state": "closed",
+    "merged": false,
+    "head": "Caph-dev:fix/files-follow-space-cwd",
+    "title": "fix: follow live terminal folders in Files and Review"
+  },
+  {
+    "number": 5,
+    "user": "JinJieBeWater",
+    "state": "closed",
+    "merged": false,
+    "head": "JinJieBeWater:cursor/actions-terminal-games-7d3d",
+    "title": "动作菜单增加终端游戏：Bastet、Nudoku、Moon Buggy"
+  },
+  {
+    "number": 4,
+    "user": "carstenlucke",
+    "state": "closed",
+    "merged": false,
+    "head": "carstenlucke:feat/files-changes-panel",
+    "title": "Files and Changes, as Herdr's default layout has them, behind a button before +"
+  },
+  {
+    "number": 3,
+    "user": "is",
+    "state": "closed",
+    "merged": false,
+    "head": "e06:main",
+    "title": "Fix work area top padding"
+  },
+  {
+    "number": 2,
+    "user": "aceHubert",
+    "state": "closed",
+    "merged": true,
+    "head": "aceHubert:feat/terminal-ids-close-confirmation-pr",
+    "title": "Show terminal addresses in pane headers and the Agents list"
+  },
+  {
+    "number": 1,
+    "user": "caojianfa",
+    "state": "closed",
+    "merged": true,
+    "head": "caojianfa:fix/name-skips-terminal-address",
+    "title": "fix(name): name an untitled terminal by its program, not its address"
+  }
+]

@@ -1,0 +1,55 @@
+429, sleeping 20s
+rss us p1: 0
+web us p1: 20
+web us p2: 10
+web us p3: 10
+web us p4: 10
+web us p5: 10
+web us p6: 10
+web us p7: 10
+web us p8: 7
+rss gb p1: 0
+429, sleeping 20s
+web gb p1: 8
+rss ca p1: 0
+web ca p1: 4
+rss au p1: 0
+web au p1: 4
+rss de p1: 0
+web de p1: 7
+rss fr p1: 0
+web fr p1: 4
+rss jp p1: 0
+web jp p1: 19
+rss cn p1: 21
+rss cn p2: 0
+web cn p1: 20
+web cn p2: 1
+rss tw p1: 0
+web tw p1: 3
+rss hk p1: 0
+web hk p1: 1
+rss kr p1: 0
+web kr p1: 19
+rss sg p1: 0
+web sg p1: 0
+rss in p1: 0
+429, sleeping 20s
+web in p1: 0
+rss nl p1: 0
+web nl p1: 0
+rss se p1: 0
+429, sleeping 20s
+429, sleeping 40s
+429, sleeping 60s
+web se p1: 2
+rss es p1: 6
+rss es p2: 0
+web es p1: 6
+rss it p1: 0
+web it p1: 1
+rss br p1: 0
+429, sleeping 20s
+429, sleeping 40s
+429, sleeping 60s
+web br p1: 1
