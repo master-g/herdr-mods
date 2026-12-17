@@ -11,7 +11,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 APP=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
 VENDOR=${HERDR_MODS_VENDOR:-${XDG_DATA_HOME:-$HOME/.local/share}/herdr-mods}
 POWERTOOLS_URL=https://github.com/stefanoginella/herdr-powertools.git
-POWERTOOLS_REV=4121537c5b59a4ec02b8a81826afa686c9388a47
+POWERTOOLS_REV=5b698f57a68e86d279f06847f166fff4ce347603
 POWERTOOLS_MODS="git-panel git-diff"
 
 pt=$VENDOR/herdr-powertools
