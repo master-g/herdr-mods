@@ -20,10 +20,10 @@ import { v_flex, h_flex } from "gpui-base";
 import { readTextFile, writeTextFile, exec, home, appHome, theme, settings, layout, run, checking, agents, shared, setShared, notify, window as app } from "herdr";
 import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, widgetForecast, levelColor, agentName, dur, hiddenEntry, hiddenName, isHidden } from "./limits.js";
 import { WEEK_MS } from "./pace.js";
+import { runLocal } from "./local-run.js";
 import { sh } from "./sh.js";
 
 const CACHE = () => `${home()}/.claude/statusline/.usage-cache.json`;
-const COLLECT = () => `${appHome()}/mods/agent-usage/collect.mjs`;
 // The limits step waits for the state folder's lock while a collection holds it (up to 15 s).
 const LIMITS_TIMEOUT = 20_000;
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
@@ -141,7 +141,7 @@ export default class Glance {
     this.moshiBusy = true;
     this.moshiAt = Date.now();
     cx.spawn(async (cx) => {
-      try { await exec("node", [COLLECT(), "--moshi"], { timeout: MOSHI_TIMEOUT }); } catch {}
+      try { await runLocal(["--moshi"], MOSHI_TIMEOUT); } catch {}
       this.moshiBusy = false;
       await this.look(cx, false);
     });
@@ -210,7 +210,7 @@ export default class Glance {
   // window, fromCache).
   async readClaude() {
     try {
-      const r = await exec("node", [COLLECT(), "--limits"], { timeout: LIMITS_TIMEOUT });
+      const r = await runLocal(["--limits"], LIMITS_TIMEOUT);
       const lim = r.code === 0 ? JSON.parse(r.stdout)?.limits : undefined;
       if (Array.isArray(lim?.others)) this.others = lim.others;
       const c = lim?.claude;

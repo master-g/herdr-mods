@@ -36,14 +36,14 @@
 
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { exec, readTextFile, writeTextFile, home, appHome, checking, machines, spaces, panes, agents, theme, settings, shared, setShared, run, props, nextCommand, closeOverlay, window as app } from "herdr";
+import { exec, readTextFile, writeTextFile, home, checking, machines, spaces, panes, agents, theme, settings, shared, setShared, run, props, nextCommand, closeOverlay, window as app } from "herdr";
 import { prepare, weekView, rangeView, yearView, burning, tokens, weekSpan, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, YEAR_WEEKS, COLORS, TOP, shiftDay, CHARTS } from "./reduce.js";
 import { HOUR_MS, localMidnight, nextLocalMidnight, usableStart, WEEK_MS, evenAt } from "./pace.js";
 import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, shortWhen as whenShort, AGENT_NAMES, otherWindows, hiddenEntry, hiddenName, parseHidden, isHidden } from "./limits.js";
 import Glance, { agentIcon, publishLimits, hidden, setHidden, loadHidden, shownOthers } from "./glance.js";
 import * as alias from "./alias.js";
+import { collectorPath, runLocal } from "./local-run.js";
 
-const HERE = () => `${appHome()}/mods/agent-usage`;
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
 const SNAPSHOT_V = 7;
 const SPINNER = "mods/workspace-chrome/spinner.svg";
@@ -204,6 +204,12 @@ function sparkPath(raw) {
 // The five steps of a heat map, faint to full.
 const STEPS = [0.22, 0.4, 0.58, 0.78, 1];
 
+function failureMessage(message, hidden) {
+  if (hidden) return "Collection failed. Show names to see details.";
+  // Node's loader prints a source location and code before the actual error.
+  return message.match(/^\w*Error(?: \[\w+\])?: .+/m)?.[0] ?? message.split("\n")[0];
+}
+
 // ---------------------------------------------------------------- the view
 
 export default class Usage extends View {
@@ -321,9 +327,8 @@ export default class Usage extends View {
     cx.notify();
     const t0 = Date.now();
     try {
-      const dir = HERE();
       const tz = this.snap?.tz ?? null;
-      const local = exec("node", [`${dir}/collect.mjs`], { timeout: COLLECT_TIMEOUT })
+      const local = runLocal([], COLLECT_TIMEOUT)
         .then((r) => ({ machine: null, r }), (e) => ({ machine: null, error: String(e?.message ?? e) }));
       // The other machines' rows are given this Mac's time zone (TZ), so their days and hours
       // line up with these. Their history is kept there, in their own state folder.
@@ -332,7 +337,7 @@ export default class Usage extends View {
       const remote = others.map(async (m) => {
         if (m.layout !== "ready") return { machine: m.name, error: "unreachable" };
         try {
-          script ??= readTextFile(`${dir}/collect.mjs`);
+          script ??= readTextFile(collectorPath());
           const text = await script;
           const args = ["--input-type=module", "-e", text, "--"];
           const r = tz ? await exec("env", [`TZ=${tz}`, "node", ...args], { on: m.name, timeout: COLLECT_TIMEOUT })
@@ -347,7 +352,11 @@ export default class Usage extends View {
       let failed = null;
       for (const a of answers) {
         let doc = null, error = a.error ?? null;
-        if (!error && a.r.code !== 0) error = (a.r.stderr || `exit code ${a.r.code}`).trim().split("\n")[0];
+        if (!error && a.r.code !== 0) {
+          const message = (a.r.stderr ?? "").trim() || `exit code ${a.r.code}`;
+          // Only the local error stays in the dialog. Remote summaries enter the snapshot.
+          error = a.machine === null ? message : message.split("\n")[0];
+        }
         if (!error) { try { doc = JSON.parse(a.r.stdout); } catch (e) { error = `unreadable answer: ${e.message}`; } }
         await cx.sleep(0);
         if (doc) docs.push({ machine: a.machine, doc });
@@ -1872,8 +1881,10 @@ export default class Usage extends View {
       .child(this.header(t));
     const body = v_flex().id("usage-body").flex_1().min_h(0).overflow_y_scroll();
     if (this.failed) {
+      const hidden = this.hidden();
       body.child(h_flex().flex_none().px(PAD).py(8).gap(12).items_center().border_b(1).border_color(t.border).text_size(BODY)
-        .child(div().flex_1().min_w(0).truncate().text_color(t.ansi1).child(this.failed))
+        .child(div().id("usage-failure").flex_1().min_w(0).truncate().text_color(t.ansi1)
+          .when(!hidden, (el) => el.tooltip(this.failed)).child(failureMessage(this.failed, hidden)))
         .child(div().id("usage-retry").px(8).py(3).rounded(5).cursor_pointer().text_color(t.muted)
           .hover((st) => st.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => cx.spawn(async (cx) => this.collect(cx)))

@@ -69,7 +69,7 @@ Needs Herdr App, git and Node 18+. Moshi's `moshi` CLI (moshi-hook) is optional:
   Antigravity, the Antigravity section and `spend` in `collect.mjs`, `CHARTS`, `limitOf` and the model `groups` in
   `reduce.js`, and `agentOf`, `weekly()`, `chartTitle()` and `models()` in `main.js`. Already taken from upstream after
   a611f0b: `c3cfeac`'s `await cx.sleep(0)` in `main.js`, `sh.js` (`c726e55` / `d744c8a`) for `glance.js` on Windows,
-  plus `969f9c6`, `4177b04` (POSIX paths), `87847ea`, `9ad2e60`, `f486492` and `2ea33a1`.
+  plus `969f9c6`, `4177b04` (POSIX paths), `87847ea`, `9ad2e60`, `f486492`, `2ea33a1` and `7e81971` (`local-run.js` for WSL).
 
 ## License
 

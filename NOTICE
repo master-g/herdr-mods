@@ -10,8 +10,8 @@ Ginella), which is licensed under the Apache License, Version 2.0:
   Antigravity, Kimi, Z.ai, Claude's named windows, and Claude's week when there
   is no statusline file), Herdr's icons for them, and hiding agents. The changed
   files carry a notice on their first line: collect.mjs, collect.test.mjs,
-  glance.js, limits.js, limits.test.mjs, main.js and reduce.js. hidden.json is
-  new. The other files are unmodified.
+  glance.js, limits.js, limits.test.mjs, local-run.test.mjs, main.js and
+  reduce.js. hidden.json is new. The other files are unmodified.
 
 It also includes a file derived from Herdr (https://herdr.dev), which is
 licensed under the Apache License, Version 2.0:
