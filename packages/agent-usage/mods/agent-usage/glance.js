@@ -32,7 +32,7 @@ const DASHBOARD_LIMITS = "agent-usage.limits";
 const TICK = 60_000;
 const CODEX_EVERY = 5 * 60_000;
 const MOSHI_EVERY = 5 * 60_000;
-const MOSHI_TIMEOUT = 40_000;
+const MOSHI_TIMEOUT = 45_000;
 // The newest Codex session file of the last two day folders (<year>/<month>/<day>), and the last
 // lines of its tail with a reading (codexLast picks the newest that is no copy). The folder is the
 // script's argument, never part of its text.

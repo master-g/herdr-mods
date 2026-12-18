@@ -475,6 +475,88 @@ test("Moshi: kept by --moshi, read by --limits; Claude's week from it without a 
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('Moshi: expired Grok OAuth token refreshes via grok models before moshi usage, skips when fresh, backs off on failure', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-grok-refresh-'));
+  const state = path.join(home, 'state');
+  const grokDir = path.join(home, '.grok');
+  fs.mkdirSync(grokDir, { recursive: true });
+  const authFile = path.join(grokDir, 'auth.json');
+  const grokLog = path.join(home, 'grok.log');
+  const now = Date.parse('2026-12-18T16:00:00Z');
+  const writeAuth = (expiresAt) => fs.writeFileSync(authFile, JSON.stringify({
+    'https://auth.x.ai::client': {
+      key: 'tok',
+      auth_mode: 'oidc',
+      refresh_token: 'rt',
+      expires_at: expiresAt,
+    },
+  }));
+  writeAuth('2026-12-16T09:11:43Z');
+
+  const grokBin = path.join(home, 'grok');
+  fs.writeFileSync(grokBin, `#!/bin/sh
+printf '%s\\n' "$*" >> ${JSON.stringify(grokLog)}
+if [ "$1" = models ] && [ ! -f ${JSON.stringify(path.join(home, 'fail-grok'))} ]; then
+  cat > "$HOME/.grok/auth.json" <<'EOF'
+{"https://auth.x.ai::client":{"key":"tok-new","auth_mode":"oidc","refresh_token":"rt-new","expires_at":"2026-12-18T22:00:00Z"}}
+EOF
+  exit 0
+fi
+exit 1
+`, { mode: 0o755 });
+
+  // Fake moshi returns fresh Grok usage only when auth.json is unexpired, matching moshi-hook's read-only check.
+  const moshiBin = path.join(home, 'moshi');
+  fs.writeFileSync(moshiBin, `#!/bin/sh
+if [ "$1" = usage ]; then
+  if grep -q '2026-12-18T22:00:00Z' ${JSON.stringify(authFile)}; then
+    echo '[{"agent":"grok","capturedAt":"2026-12-18T16:00:00Z","windows":[{"label":"7d","usedPercentage":10,"resetsAt":"2026-12-23T06:15:00Z"}]}]'
+  else
+    echo '[{"agent":"grok","capturedAt":"2026-12-16T09:03:00Z","windows":[{"label":"7d","usedPercentage":1,"resetsAt":"2026-12-23T06:15:00Z"}]}]'
+  fi
+fi
+`, { mode: 0o755 });
+
+  const env = { ...process.env, MOSHI_BIN: moshiBin, GROK_BIN: grokBin };
+  // 1) Expired auth triggers `grok models` before `moshi usage`, yielding fresh Grok usage.
+  let r = spawnSync(process.execPath, [SCRIPT, '--home', home, '--state', state, '--now', String(now), '--moshi'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(fs.readFileSync(grokLog, 'utf8').trim().split('\n'), ['models']);
+  let doc = run(home, ['--state', state, '--limits']);
+  assert.deepEqual(doc.limits.others, [
+    { agent: 'grok', at: now, windows: [{ name: '', pct: 10, resets: Date.parse('2026-12-23T06:15:00Z'), windowMs: 7 * 86_400_000 }] },
+  ]);
+
+  // 2) Now auth.json is fresh: subsequent --moshi does not invoke grok again.
+  fs.utimesSync(path.join(state, 'moshi.json'), new Date(0), new Date(0));
+  r = spawnSync(process.execPath, [SCRIPT, '--home', home, '--state', state, '--now', String(now + 120_000), '--moshi'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(grokLog, 'utf8').trim().split('\n').length, 1);
+
+  // 3) Failing `grok models` does not block `moshi usage` and backs off for the unchanged auth.json.
+  writeAuth('2026-12-16T09:11:43Z');
+  fs.writeFileSync(path.join(home, 'fail-grok'), '');
+  fs.utimesSync(path.join(state, 'moshi.json'), new Date(0), new Date(0));
+  r = spawnSync(process.execPath, [SCRIPT, '--home', home, '--state', state, '--now', String(now + 240_000), '--moshi'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(grokLog, 'utf8').trim().split('\n').length, 2);
+
+  // Within backoff window with same auth.json mtime: grok is not retried.
+  fs.utimesSync(path.join(state, 'moshi.json'), new Date(0), new Date(0));
+  r = spawnSync(process.execPath, [SCRIPT, '--home', home, '--state', state, '--now', String(now + 600_000), '--moshi'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(grokLog, 'utf8').trim().split('\n').length, 2);
+
+  // If auth.json mtime changes (e.g. external login/update), backoff clears immediately.
+  fs.utimesSync(authFile, new Date(now + 700_000), new Date(now + 700_000));
+  fs.utimesSync(path.join(state, 'moshi.json'), new Date(0), new Date(0));
+  r = spawnSync(process.execPath, [SCRIPT, '--home', home, '--state', state, '--now', String(now + 720_000), '--moshi'], { env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(grokLog, 'utf8').trim().split('\n').length, 3);
+
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test('limits', () => {
   assert.deepEqual(base.limits.claude, {
     at: 1795520000000, fiveHour: null,

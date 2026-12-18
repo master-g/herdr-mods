@@ -16,6 +16,7 @@
 //                   from moshi.json: the sidebar widget's poll, which must cost no more than that
 //   --moshi         ask Moshi (`moshi usage`) for every agent's limits and keep them in <state>/moshi.json,
 //                   unless that file is under a minute old; prints nothing. MOSHI_BIN: the moshi to run
+//                   (GROK_BIN: the grok CLI used to renew an expired OAuth token before polling)
 //
 // Node >= 18, no dependencies. Prints one JSON document on stdout; errors go to
 // stderr with exit code 1. Missing sources are empty parts, never errors.
@@ -1380,6 +1381,9 @@ function claudeLimits(home, moshi = []) {
 const MOSHI_FRESH = 60_000;
 const MOSHI_TIMEOUT = 30_000;
 const MOSHI_V = 1;
+const GROK_REFRESH_LEAD = 5 * 60_000;
+const GROK_REFRESH_TIMEOUT = 10_000;
+const GROK_REFRESH_BACKOFF = 30 * 60_000;
 const WINDOW_UNIT = { h: 3_600_000, d: 86_400_000 };
 
 // Moshi's windows as { name, pct, resets, windowMs }. "7d" is the agent's week (name ''), "Gemini 5h" a pool's
@@ -1407,12 +1411,58 @@ function moshiBin(home) {
   return [process.env.MOSHI_BIN, '/opt/homebrew/bin/moshi', '/usr/local/bin/moshi', path.join(home, '.local', 'bin', 'moshi')].find((p) => p && exists(p));
 }
 
+function grokBin(home) {
+  return [process.env.GROK_BIN, path.join(home, '.local', 'bin', 'grok'), '/opt/homebrew/bin/grok', '/usr/local/bin/grok'].find((p) => p && exists(p));
+}
+
+// Moshi reads ~/.grok/auth.json read-only and returns stale cached Grok usage once the 6-hour OAuth access
+// token expires. When an OIDC entry has a refresh_token and is expired (or nearly so), run `grok models`
+// first so Grok CLI's own locked AuthManager rotates and writes back ~/.grok/auth.json.
+function grokNeedsRefresh(auth, now) {
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) return false;
+  let needs = false;
+  for (const e of Object.values(auth)) {
+    if (!e || typeof e !== 'object') continue;
+    const exp = typeof e.expires_at === 'string' ? Date.parse(e.expires_at) : NaN;
+    if (!Number.isFinite(exp)) continue;
+    if (exp > now + GROK_REFRESH_LEAD) return false;
+    if (typeof e.refresh_token === 'string' && e.refresh_token.length > 0) needs = true;
+  }
+  return needs;
+}
+
+function refreshGrokAuth(home, stateDir, now = Date.now()) {
+  const authPath = path.join(home, '.grok', 'auth.json');
+  let st;
+  try { st = fs.statSync(authPath); } catch { return; }
+  if (!grokNeedsRefresh(readJson(authPath), now)) return;
+  const backoffFile = path.join(stateDir, 'grok-refresh.json');
+  const prev = readJson(backoffFile);
+  if (prev && prev.authMtimeMs === st.mtimeMs && Number.isFinite(prev.at) && now - prev.at < GROK_REFRESH_BACKOFF) return;
+  const bin = grokBin(home);
+  if (!bin) return;
+  const env = { ...process.env, HOME: home };
+  if (home !== os.homedir()) {
+    delete env.GROK_HOME;
+    delete env.GROK_AUTH_PATH;
+    delete env.GROK_AUTH;
+  }
+  try {
+    spawnSync(bin, ['models'], { encoding: 'utf8', timeout: GROK_REFRESH_TIMEOUT, maxBuffer: 1 << 20, env });
+  } catch {}
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    writeAtomic(backoffFile, { authMtimeMs: st.mtimeMs, at: now });
+  } catch {}
+}
+
 // A failed or empty answer leaves the last good file as it is.
-function refreshMoshi(home, stateDir) {
+function refreshMoshi(home, stateDir, now = Date.now()) {
   const file = path.join(stateDir, 'moshi.json');
   try { if (Date.now() - fs.statSync(file).mtimeMs < MOSHI_FRESH) return; } catch {}
   const bin = moshiBin(home);
   if (!bin) throw new Error('moshi not found');
+  refreshGrokAuth(home, stateDir, now);
   const r = spawnSync(bin, ['usage'], { encoding: 'utf8', timeout: MOSHI_TIMEOUT, maxBuffer: 1 << 24 });
   if (r.status !== 0) throw new Error(`moshi usage: ${r.error?.message ?? (r.stderr.trim().split('\n')[0] || `exit ${r.status}`)}`);
   const agents = moshiAgents(JSON.parse(r.stdout));
@@ -1710,7 +1760,7 @@ async function main(argv) {
   // statusline's file and limits.json alone.
   if (opt.moshi) {
     if (!stateDir) throw new Error('--moshi needs a state folder');
-    refreshMoshi(home, stateDir);
+    refreshMoshi(home, stateDir, now);
     return;
   }
 
