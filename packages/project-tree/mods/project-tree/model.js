@@ -39,7 +39,11 @@ export function paneLabel(pane, tabInfo) {
     return pane.title || pane.mod;
   }
   const program = pane.program?.name ?? null;
-  const live = cleanTitle(pane.title);
+  let live = cleanTitle(pane.title);
+  if (program && live.toLowerCase().startsWith(`${program.toLowerCase()} · `)) {
+    const stripped = live.slice(program.length + 3).trim();
+    if (stripped) live = stripped;
+  }
   const looksLikePath = /^[~/]|^[A-Za-z]:\\/.test((pane.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling =
     Boolean(live) &&
@@ -50,10 +54,10 @@ export function paneLabel(pane, tabInfo) {
     live.toLowerCase() !== (pane.program?.key ?? "");
 
   if (telling) return live;
-  if (tabInfo?.named && tabInfo.name) return tabInfo.name;
+  if (tabInfo?.tabNamed && tabInfo.tabName) return tabInfo.tabName;
   if (program) return program;
   if (live) return live;
-  if (tabInfo?.name && !/^\d+$/.test(tabInfo.name)) return tabInfo.name;
+  if (tabInfo?.tabName && !/^\d+$/.test(tabInfo.tabName)) return tabInfo.tabName;
   return pane.mod || pane.terminal || pane.pane;
 }
 
@@ -78,11 +82,9 @@ function attachHelpers(panes, terminals, agentByAddress) {
     if (p.terminal) paneByTerminal.set(p.terminal, p);
   }
 
-  const liveByAddr = new Map();
   const childrenByParent = new Map();
   for (const t of terminals) {
     if (!t || t.state !== "live" || !t.address) continue;
-    liveByAddr.set(t.address, t);
     if (!t.parent || paneByTerminal.has(t.address)) continue;
     if (!childrenByParent.has(t.parent)) childrenByParent.set(t.parent, []);
     childrenByParent.get(t.parent).push(t);
@@ -112,7 +114,7 @@ function attachHelpers(panes, terminals, agentByAddress) {
     walk(termAddr, termAddr, 0, new Set([termAddr]));
   }
 
-  return { helpersByPaneTerminal, liveByAddr };
+  return { helpersByPaneTerminal };
 }
 
 function compareStrings(a, b) {
@@ -366,12 +368,37 @@ export function buildProjectModel({
   };
 }
 
-export function resolveNewTabTarget(worktree, activeSpaceId = null) {
-  const candidates = (worktree?.spaces ?? []).filter((s) => s && typeof s.id === "string" && s.id.length > 0);
+export function resolveNewTabTarget(
+  worktree,
+  activeSpaceId = null,
+  { liveSpaces = null, liveMachines = null } = {}
+) {
+  const liveSpaceMap = liveSpaces ? new Map(liveSpaces.map((s) => [s.id, s])) : null;
+  const readyMachines = liveMachines
+    ? new Set(liveMachines.filter((m) => m.layout === "ready").map((m) => m.name ?? null))
+    : null;
+  const targetMachine = worktree?.machine ?? null;
+
+  const candidates = (worktree?.spaces ?? []).filter((s) => {
+    if (!s || typeof s.id !== "string" || s.id.length === 0) return false;
+    if (liveSpaceMap) {
+      const live = liveSpaceMap.get(s.id);
+      if (!live) return false;
+      if ((live.machine ?? null) !== targetMachine) return false;
+    }
+    if (readyMachines && targetMachine !== null && !readyMachines.has(targetMachine)) {
+      return false;
+    }
+    return true;
+  });
+
   if (candidates.length === 0) {
+    const offline = readyMachines && targetMachine !== null && !readyMachines.has(targetMachine);
     return {
       kind: "disabled",
-      reason: "No active space owns a terminal in this worktree",
+      reason: offline
+        ? `Machine ${targetMachine} is unavailable`
+        : "No active space owns a terminal in this worktree",
     };
   }
   const activeHit = activeSpaceId ? candidates.find((s) => s.id === activeSpaceId) : null;
@@ -379,7 +406,7 @@ export function resolveNewTabTarget(worktree, activeSpaceId = null) {
     return {
       kind: "direct",
       spaceId: activeHit.id,
-      spaceName: activeHit.name ?? "",
+      spaceName: liveSpaceMap?.get(activeHit.id)?.name ?? activeHit.name ?? "",
       folder: worktree.toplevel,
     };
   }
@@ -387,13 +414,16 @@ export function resolveNewTabTarget(worktree, activeSpaceId = null) {
     return {
       kind: "direct",
       spaceId: candidates[0].id,
-      spaceName: candidates[0].name ?? "",
+      spaceName: liveSpaceMap?.get(candidates[0].id)?.name ?? candidates[0].name ?? "",
       folder: worktree.toplevel,
     };
   }
   return {
     kind: "pick",
-    spaces: candidates,
+    spaces: candidates.map((s) => ({
+      ...s,
+      name: liveSpaceMap?.get(s.id)?.name ?? s.name ?? "",
+    })),
     folder: worktree.toplevel,
   };
 }
@@ -472,6 +502,28 @@ function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKi
   }
 }
 
+function panesNeedReveal(panes, focusedPaneId, focusedTerminal) {
+  for (const p of panes) {
+    if (focusedPaneId && p.paneId === focusedPaneId) return true;
+    for (const h of p.helpers) {
+      if (h.status === "blocked") return true;
+      if (focusedTerminal && h.address === focusedTerminal) return true;
+    }
+  }
+  return false;
+}
+
+function statusesOfPanes(panes) {
+  const out = [];
+  for (const p of panes) {
+    if (p.status) out.push(p.status);
+    for (const h of p.helpers) {
+      if (h.status) out.push(h.status);
+    }
+  }
+  return out;
+}
+
 export function flattenTreeRows(
   model,
   {
@@ -486,7 +538,10 @@ export function flattenTreeRows(
   const collapsedSet = collapsed instanceof Set ? collapsed : new Set(collapsed ?? []);
 
   for (const project of model.projects) {
-    const projCollapsed = collapsedSet.has(project.key);
+    const projUserCollapsed = collapsedSet.has(project.key);
+    const projForcedOpen = projUserCollapsed && panesNeedReveal(project.panes, focusedPaneId, focusedTerminal);
+    const projCollapsed = projUserCollapsed && !projForcedOpen;
+
     if (project.collapsedWorktree) {
       const wt = project.worktrees[0];
       rows.push({
@@ -502,7 +557,7 @@ export function flattenTreeRows(
         focused: false,
         canAddTab: wt.spaces.length > 0,
         addWorktree: wt,
-        menuTarget: serializeWorktreeTarget(wt, projCollapsed),
+        menuTarget: serializeWorktreeTarget(wt, projUserCollapsed),
       });
       if (!projCollapsed) {
         for (const pane of wt.panes) {
@@ -534,11 +589,13 @@ export function flattenTreeRows(
         focused: false,
         canAddTab: false,
         addWorktree: null,
-        menuTarget: serializeProjectTarget(project, projCollapsed),
+        menuTarget: serializeProjectTarget(project, projUserCollapsed),
       });
       if (!projCollapsed) {
         for (const wt of project.worktrees) {
-          const wtCollapsed = collapsedSet.has(wt.key);
+          const wtUserCollapsed = collapsedSet.has(wt.key);
+          const wtForcedOpen = wtUserCollapsed && panesNeedReveal(wt.panes, focusedPaneId, focusedTerminal);
+          const wtCollapsed = wtUserCollapsed && !wtForcedOpen;
           rows.push({
             id: `wt:${wt.key}`,
             kind: "worktree",
@@ -551,7 +608,7 @@ export function flattenTreeRows(
             focused: false,
             canAddTab: wt.spaces.length > 0,
             addWorktree: wt,
-            menuTarget: serializeWorktreeTarget(wt, wtCollapsed),
+            menuTarget: serializeWorktreeTarget(wt, wtUserCollapsed),
           });
           if (!wtCollapsed) {
             for (const pane of wt.panes) {
@@ -575,15 +632,17 @@ export function flattenTreeRows(
 
   if (model.otherFolders.length > 0) {
     const secKey = "__section:other-folders";
-    const secCollapsed = collapsedSet.has(secKey);
-    const total = model.otherFolders.reduce((sum, f) => sum + f.panes.length, 0);
+    const otherFolderPanes = model.otherFolders.flatMap((f) => f.panes);
+    const secUserCollapsed = collapsedSet.has(secKey);
+    const secCollapsed = secUserCollapsed && !panesNeedReveal(otherFolderPanes, focusedPaneId, focusedTerminal);
     rows.push({
       id: "sec:other-folders",
       kind: "section",
       indent: 0,
       collapseKey: secKey,
       label: "Other folders",
-      count: total,
+      count: otherFolderPanes.length,
+      status: worstStatus(statusesOfPanes(otherFolderPanes)),
       collapsed: secCollapsed,
       focused: false,
       canAddTab: false,
@@ -610,7 +669,8 @@ export function flattenTreeRows(
 
   if (model.otherViews.length > 0) {
     const secKey = "__section:other-views";
-    const secCollapsed = collapsedSet.has(secKey);
+    const secUserCollapsed = collapsedSet.has(secKey);
+    const secCollapsed = secUserCollapsed && !panesNeedReveal(model.otherViews, focusedPaneId, focusedTerminal);
     rows.push({
       id: "sec:other-views",
       kind: "section",
@@ -618,6 +678,7 @@ export function flattenTreeRows(
       collapseKey: secKey,
       label: "Other views",
       count: model.otherViews.length,
+      status: worstStatus(statusesOfPanes(model.otherViews)),
       collapsed: secCollapsed,
       focused: false,
       canAddTab: false,
@@ -651,13 +712,26 @@ function projectAbbr(name) {
   return chars.slice(0, 2).join("").toUpperCase();
 }
 
+function paneUrgency(pane) {
+  return Math.max(urgency(pane.status), ...pane.helpers.map((h) => urgency(h.status)));
+}
+
 function pickJumpPane(panes, focusedPaneId) {
+  let blockedPane = null;
+  for (const p of panes) {
+    if (paneUrgency(p) >= STATUS_RANK.blocked) {
+      blockedPane = p;
+      break;
+    }
+  }
+  if (blockedPane) return blockedPane.paneId;
+
   const active = panes.find((p) => p.paneId === focusedPaneId);
   if (active) return active.paneId;
   let best = panes[0] ?? null;
-  let bestRank = best ? urgency(best.status) : -1;
+  let bestRank = best ? paneUrgency(best) : -1;
   for (const p of panes) {
-    const r = urgency(p.status);
+    const r = paneUrgency(p);
     if (r > bestRank) {
       bestRank = r;
       best = p;

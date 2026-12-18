@@ -1,6 +1,14 @@
 import { resolveNewTabTarget } from "./model.js";
 
-export function buildMenuItems(target, { activeSpaceId = null } = {}) {
+function isMachineReady(machine, liveMachines) {
+  if (!machine || !liveMachines) return true;
+  return liveMachines.some((m) => (m.name ?? null) === machine && m.layout === "ready");
+}
+
+export function buildMenuItems(
+  target,
+  { activeSpaceId = null, liveSpaces = null, liveMachines = null } = {}
+) {
   if (!target) return [];
 
   if (target.kind === "project") {
@@ -19,28 +27,60 @@ export function buildMenuItems(target, { activeSpaceId = null } = {}) {
   }
 
   if (target.kind === "pick-space") {
-    return (target.spaces ?? []).map((s) => ({
-      id: `new-tab-${s.id}`,
-      label: `New tab in ${s.name || s.id}`,
-      icon: "plus",
-      disabled: false,
-      separated: false,
-      sublabel: s.machine ?? null,
-      tooltip: null,
-      action: {
-        type: "run",
-        command: "tab.new",
-        args: { space: s.id, folder: target.folder },
-      },
-    }));
+    const liveSpaceMap = liveSpaces ? new Map(liveSpaces.map((s) => [s.id, s])) : null;
+    const validSpaces = (target.spaces ?? []).filter((s) => {
+      if (!s || typeof s.id !== "string" || !s.id) return false;
+      if (liveSpaceMap) {
+        const live = liveSpaceMap.get(s.id);
+        if (!live) return false;
+        if (!isMachineReady(live.machine ?? null, liveMachines)) return false;
+      }
+      return true;
+    });
+
+    if (validSpaces.length === 0) {
+      return [
+        {
+          id: "new-tab-disabled",
+          label: "New tab here",
+          icon: "plus",
+          disabled: true,
+          separated: false,
+          sublabel: "Target space is no longer available",
+          tooltip: "Target space is no longer available",
+          action: null,
+        },
+      ];
+    }
+
+    return validSpaces.map((s) => {
+      const live = liveSpaceMap?.get(s.id);
+      const name = live?.name ?? s.name ?? s.id;
+      const machine = live?.machine ?? s.machine ?? null;
+      return {
+        id: `new-tab-${s.id}`,
+        label: `New tab in ${name}`,
+        icon: "plus",
+        disabled: false,
+        separated: false,
+        sublabel: machine,
+        tooltip: null,
+        action: {
+          type: "run",
+          command: "tab.new",
+          args: { space: s.id, folder: target.folder },
+        },
+      };
+    });
   }
 
   if (target.kind !== "worktree" || !target.worktree) return [];
 
   const wt = target.worktree;
   const items = [];
+  const machineReady = isMachineReady(wt.machine ?? null, liveMachines);
 
-  const tabTarget = resolveNewTabTarget(wt, activeSpaceId);
+  const tabTarget = resolveNewTabTarget(wt, activeSpaceId, { liveSpaces, liveMachines });
   if (tabTarget.kind === "direct") {
     items.push({
       id: "new-tab",
@@ -89,74 +129,13 @@ export function buildMenuItems(target, { activeSpaceId = null } = {}) {
   items.push({
     id: "new-worktree",
     label: "New worktree…",
-    sublabel: null,
-    tooltip: null,
+    sublabel: machineReady ? null : `Machine ${wt.machine} is unavailable`,
+    tooltip: machineReady ? "Creates a new worktree in its own space" : `Machine ${wt.machine} is unavailable`,
     icon: "git-branch",
-    disabled: false,
+    disabled: !machineReady,
     separated: true,
-    action: {
-      type: "overlay",
-      spec: {
-        mod: "worktree",
-        kind: "dialog",
-        width: 440,
-        height: 260,
-        props: {
-          action: "new",
-          folder: wt.toplevel,
-          machine: wt.machine ?? null,
-        },
-      },
-    },
-  });
-
-  items.push({
-    id: "open-worktree",
-    label: "Open worktree…",
-    sublabel: null,
-    tooltip: null,
-    icon: "folder",
-    disabled: false,
-    separated: false,
-    action: {
-      type: "overlay",
-      spec: {
-        mod: "worktree",
-        kind: "dialog",
-        width: 560,
-        height: 480,
-        props: {
-          action: "open",
-          folder: wt.toplevel,
-          machine: wt.machine ?? null,
-        },
-      },
-    },
-  });
-
-  if (wt.linked && !wt.submodule) {
-    const paneCount = wt.paneCount ?? wt.panes?.length ?? 0;
-    if (paneCount > 0) {
-      items.push({
-        id: "remove-worktree",
-        label: "Remove worktree…",
-        sublabel: "Close panes in this worktree first",
-        tooltip: "Close panes in this worktree first",
-        icon: "x",
-        disabled: true,
-        separated: true,
-        action: null,
-      });
-    } else {
-      items.push({
-        id: "remove-worktree",
-        label: "Remove worktree…",
-        sublabel: null,
-        tooltip: null,
-        icon: "x",
-        disabled: false,
-        separated: true,
-        action: {
+    action: machineReady
+      ? {
           type: "overlay",
           spec: {
             mod: "worktree",
@@ -164,14 +143,54 @@ export function buildMenuItems(target, { activeSpaceId = null } = {}) {
             width: 440,
             height: 260,
             props: {
-              action: "remove",
+              action: "new",
               folder: wt.toplevel,
               machine: wt.machine ?? null,
             },
           },
-        },
-      });
-    }
+        }
+      : null,
+  });
+
+  items.push({
+    id: "browse-worktrees",
+    label: "Browse worktrees…",
+    sublabel: machineReady ? "Opens in a space" : `Machine ${wt.machine} is unavailable`,
+    tooltip: machineReady
+      ? "Opens Herdr's native worktree picker (space-based)"
+      : `Machine ${wt.machine} is unavailable`,
+    icon: "folder",
+    disabled: !machineReady,
+    separated: false,
+    action: machineReady
+      ? {
+          type: "overlay",
+          spec: {
+            mod: "worktree",
+            kind: "dialog",
+            width: 560,
+            height: 480,
+            props: {
+              action: "open",
+              folder: wt.toplevel,
+              machine: wt.machine ?? null,
+            },
+          },
+        }
+      : null,
+  });
+
+  if (wt.linked && !wt.submodule) {
+    items.push({
+      id: "remove-worktree",
+      label: "Remove worktree…",
+      sublabel: "Close panes in this worktree first",
+      tooltip: "Close panes in this worktree first",
+      icon: "x",
+      disabled: true,
+      separated: true,
+      action: null,
+    });
   }
 
   return items;
@@ -184,24 +203,37 @@ export class ProjectMenu {
     this.at = 0;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    this.scroll = ui.ScrollHandle ? ui.ScrollHandle.new() : null;
+  }
+
+  close() {
+    this.focus?.release?.();
+    this.focus = null;
+    this.scroll?.release?.();
+    this.scroll = null;
   }
 
   items() {
-    const activeSpaceId = this.ui.spaces().find((s) => s.active)?.id ?? null;
-    return buildMenuItems(this.options.target, { activeSpaceId });
+    const liveSpaces = this.ui.spaces();
+    const liveMachines = this.ui.machines ? this.ui.machines() : null;
+    const activeSpaceId = liveSpaces.find((s) => s.active)?.id ?? null;
+    return buildMenuItems(this.options.target, { activeSpaceId, liveSpaces, liveMachines });
   }
 
   execute(item) {
     if (!item || item.disabled || !item.action) return;
+    const liveItem = this.items().find((candidate) => candidate.id === item.id);
+    if (!liveItem || liveItem.disabled || !liveItem.action) return;
+
     const overlayId = this.ui.props()?.overlay;
     if (overlayId) this.ui.closeOverlay(overlayId);
 
-    if (item.action.type === "run") {
-      this.ui.run(item.action.command, item.action.args);
-    } else if (item.action.type === "overlay") {
-      this.ui.openOverlay(item.action.spec);
-    } else if (item.action.type === "toggle-collapse") {
-      this.ui.toggleCollapse(item.action.key);
+    if (liveItem.action.type === "run") {
+      this.ui.run(liveItem.action.command, liveItem.action.args);
+    } else if (liveItem.action.type === "overlay") {
+      this.ui.openOverlay(liveItem.action.spec);
+    } else if (liveItem.action.type === "toggle-collapse") {
+      this.ui.toggleCollapse(liveItem.action.key);
     }
   }
 
@@ -211,6 +243,7 @@ export class ProjectMenu {
       const next = (this.at + delta * step + items.length * step) % items.length;
       if (!items[next].disabled) {
         this.at = next;
+        this.scroll?.scroll_to_item(this.at);
         return;
       }
     }
@@ -231,10 +264,82 @@ export class ProjectMenu {
           ? `New tab in ${this.options.target.label ?? "worktree"}`
           : this.options.target?.repoName ?? null;
 
+    const list = v_flex()
+      .id("pt-menu-list")
+      .flex_1()
+      .min_h(0)
+      .overflow_y_scrollbar()
+      .mode("hover");
+
+    if (this.scroll) list.track_scroll(this.scroll);
+
+    list.children(
+      menu.map((item, i) => {
+        const row = v_flex()
+          .id(`pt-menu-item-${i}`)
+          .px(8)
+          .py(item.sublabel ? 5 : 0)
+          .min_h(30)
+          .justify_center()
+          .rounded(6)
+          .flex_none()
+          .when(Boolean(item.tooltip), (el) => el.tooltip(item.tooltip))
+          .when(item.disabled, (el) => el.opacity(0.48))
+          .when(!item.disabled && i === this.at, (el) => el.bg(t.selected))
+          .when(!item.disabled, (el) =>
+            el
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .on_click((_e, cx) => {
+                this.at = i;
+                this.execute(item);
+                cx.notify();
+              })
+          )
+          .child(
+            h_flex()
+              .gap(8)
+              .items_center()
+              .child(
+                svg(`mods/workspace-chrome/${item.icon}.svg`)
+                  .size(14)
+                  .flex_none()
+                  .text_color(item.disabled ? t.dim : t.muted)
+              )
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .truncate()
+                  .text_color(item.disabled ? t.dim : t.foreground)
+                  .child(item.label)
+              )
+          )
+          .when(Boolean(item.sublabel), (el) =>
+            el.child(
+              div()
+                .pl(22)
+                .text_size(10.5)
+                .text_color(t.dim)
+                .truncate()
+                .child(item.sublabel)
+            )
+          );
+
+        if (item.separated && i > 0) {
+          return v_flex()
+            .flex_none()
+            .child(div().mx(7).my(4).h(1).bg(t.border))
+            .child(row);
+        }
+        return row;
+      })
+    );
+
     return v_flex()
       .id("pt-menu")
       .track_focus(this.focus)
-      .w_full()
+      .size_full()
       .min_h(0)
       .p(5)
       .bg(t.popover)
@@ -258,6 +363,7 @@ export class ProjectMenu {
       .when(Boolean(headerTitle), (el) =>
         el.child(
           div()
+            .flex_none()
             .px(8)
             .py(4)
             .text_size(11)
@@ -267,69 +373,6 @@ export class ProjectMenu {
             .child(headerTitle)
         )
       )
-      .children(
-        menu.flatMap((item, i) => {
-          const row = v_flex()
-            .id(`pt-menu-item-${i}`)
-            .px(8)
-            .py(item.sublabel ? 5 : 0)
-            .min_h(30)
-            .justify_center()
-            .rounded(6)
-            .flex_none()
-            .when(Boolean(item.tooltip), (el) => el.tooltip(item.tooltip))
-            .when(item.disabled, (el) => el.opacity(0.48))
-            .when(!item.disabled && i === this.at, (el) => el.bg(t.selected))
-            .when(!item.disabled, (el) =>
-              el
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .on_click((_e, cx) => {
-                  this.at = i;
-                  this.execute(item);
-                  cx.notify();
-                })
-            )
-            .child(
-              h_flex()
-                .gap(8)
-                .items_center()
-                .child(
-                  svg(`mods/workspace-chrome/${item.icon}.svg`)
-                    .size(14)
-                    .flex_none()
-                    .text_color(item.disabled ? t.dim : t.muted)
-                )
-                .child(
-                  div()
-                    .flex_1()
-                    .min_w(0)
-                    .truncate()
-                    .text_color(item.disabled ? t.dim : t.foreground)
-                    .child(item.label)
-                )
-            )
-            .when(Boolean(item.sublabel), (el) =>
-              el.child(
-                div()
-                  .pl(22)
-                  .text_size(10.5)
-                  .text_color(t.dim)
-                  .truncate()
-                  .child(item.sublabel)
-              )
-            );
-
-          if (item.separated && i > 0) {
-            return [
-              v_flex()
-                .flex_none()
-                .child(div().mx(7).my(4).h(1).bg(t.border))
-                .child(row),
-            ];
-          }
-          return [row];
-        })
-      );
+      .child(list);
   }
 }

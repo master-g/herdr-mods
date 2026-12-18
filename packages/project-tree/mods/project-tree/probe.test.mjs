@@ -97,6 +97,17 @@ test("parseBatchStdout handles NUL framing, newlines in paths, submodules, and s
     submodule: true,
   });
   assert.equal(parsed.get("/repos/no-git-bin")?.kind, "unavailable");
+
+  // Incomplete trailing record without terminating NUL is dropped; relative commonDir and GITERR map to unavailable
+  const edgeStdout = [
+    "0", "OK", "/repos/main", "relative/.git",
+    "1", "GITERR", "bad config", "",
+    "2", "OK", "/repos/missing", "/repos/missing/.git",
+  ].join("\0");
+  const edgeParsed = parseBatchStdout(cwds, edgeStdout);
+  assert.equal(edgeParsed.get("/repos/main")?.kind, "unavailable");
+  assert.equal(edgeParsed.get("/repos/weird\nname")?.kind, "unavailable");
+  assert.equal(edgeParsed.has("/repos/missing"), false);
 });
 
 test("classifyGitPaths handles bare repos and Windows-style submodule paths", () => {
@@ -233,6 +244,40 @@ test("buildBatchScript falls back cleanly on older git (< 2.31) that echoes --pa
     assert.equal(entry.toplevel, repo);
     assert.equal(entry.commonDir, path.join(repo, ".git"));
     assert.equal(entry.linked, false);
+
+    // P1-4: git config error inside a real repo MUST return unavailable, NOT non-git
+    const badCfgEnv = { ...process.env, GIT_CONFIG_PARAMETERS: "'badkey'" };
+    const badCfgOut = await runSh(buildBatchScript(), [repo], badCfgEnv);
+    const badCfgParsed = parseBatchStdout([repo], badCfgOut.stdout);
+    assert.equal(badCfgParsed.get(repo)?.kind, "unavailable");
+
+    // P1-4: legacy git returning an unresolvable relative common-dir MUST return unavailable, NOT OK
+    const brokenCommonBin = path.join(tmp, "bin-broken");
+    await fs.mkdir(brokenCommonBin, { recursive: true });
+    await fs.writeFile(
+      path.join(brokenCommonBin, "git"),
+      [
+        "#!/bin/sh",
+        'for arg in "$@"; do',
+        '  if [ "$arg" = "--path-format=absolute" ]; then',
+        '    printf "%s\\n" "--path-format=absolute"',
+        "    exit 0",
+        "  fi",
+        '  if [ "$arg" = "--git-common-dir" ]; then',
+        '    printf "%s\\n" "nonexistent-relative-dir"',
+        "    exit 0",
+        "  fi",
+        "done",
+        `exec "${realGit}" "$@"`,
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    const brokenOut = await runSh(buildBatchScript(), [nested], {
+      ...process.env,
+      PATH: `${brokenCommonBin}:${process.env.PATH}`,
+    });
+    const brokenParsed = parseBatchStdout([nested], brokenOut.stdout);
+    assert.equal(brokenParsed.get(nested)?.kind, "unavailable");
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -295,7 +340,13 @@ test("ProbeManager destructures ExecResult, isolates machines, reschedules dirty
 
   assert.equal(mgr.get(null, "/same/path").kind, "git");
   assert.equal(mgr.get("remote-a", "/same/path").kind, "pending");
-  // Dirty batch for /second/path launched immediately
+  // _handleResult does not auto-relaunch outside tick; next sync picks up dirty /second/path
+  assert.equal(calls.length, 2);
+  mgr.sync([
+    { machine: null, cwd: "/same/path" },
+    { machine: null, cwd: "/second/path" },
+    { machine: "remote-a", cwd: "/same/path" },
+  ]);
   assert.equal(calls.length, 3);
   assert.deepEqual(calls[2].cwds, ["/second/path"]);
 
@@ -375,4 +426,59 @@ test("ProbeManager destructures ExecResult, isolates machines, reschedules dirty
   await new Promise((r) => setImmediate(r));
   assert.equal(mgr.get(null, "/second/path").kind, "git");
   assert.equal(updates, updatesBeforeDispose);
+});
+
+test("P0-1 & P0-2 regressions: pause/resume keeps max 1 in-flight per machine and hidden sidebar launches 0 probes", async () => {
+  let visible = true;
+  let inFlightNow = 0;
+  let maxConcurrent = 0;
+  const calls = [];
+
+  const mgr = new ProbeManager({
+    execFn: (cmd, args, opts) => {
+      inFlightNow += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlightNow);
+      const d = deferred();
+      d.promise.finally(() => {
+        inFlightNow -= 1;
+      });
+      calls.push({ cwds: args.slice(3), opts, d });
+      return d.promise;
+    },
+    canProbeFn: () => visible,
+  });
+
+  // Start initial probe and keep it unsettled while cycling Spaces <-> Projects 3 times
+  mgr.sync([{ machine: null, cwd: "/one" }]);
+  assert.equal(calls.length, 1);
+  for (let i = 0; i < 3; i++) {
+    mgr.pause();
+    mgr.resume();
+    mgr.sync([{ machine: null, cwd: "/one" }], { force: true });
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(maxConcurrent, 1);
+
+  // Add /two while hidden (sidebar.hidden = true) and settle /one -> must NOT launch a second probe
+  visible = false;
+  calls[0].d.resolve({
+    code: 0,
+    stdout: ["0", "OK", "/one", "/one/.git", ""].join("\0"),
+    stderr: "",
+  });
+  await new Promise((r) => setImmediate(r));
+  mgr.sync([
+    { machine: null, cwd: "/one" },
+    { machine: null, cwd: "/two" },
+  ]);
+  assert.equal(calls.length, 1);
+
+  // Becoming visible again launches the next single batch
+  visible = true;
+  mgr.sync([
+    { machine: null, cwd: "/one" },
+    { machine: null, cwd: "/two" },
+  ]);
+  assert.equal(calls.length, 2);
+  assert.equal(maxConcurrent, 1);
 });

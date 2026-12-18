@@ -9,6 +9,7 @@ import {
   home,
   layout,
   layoutOptions,
+  machines,
   openOverlay,
   panes,
   props,
@@ -97,6 +98,20 @@ function activeStackChild() {
 
 function isProjectsActive() {
   return activeStackChild() === PROJECT_CHILD;
+}
+
+function projectsVisible() {
+  const root = layout();
+  const sidebar = findNode(root, SIDEBAR.id);
+  const stack = findNode(root, STACK_ID);
+  return Boolean(
+    sidebar &&
+      !sidebar.hidden &&
+      stack &&
+      !stack.hidden &&
+      stack.active === PROJECT_CHILD &&
+      window()?.visible !== false
+  );
 }
 
 function readCollapsedSet(fallback) {
@@ -199,9 +214,21 @@ function collectProbeTargets(spaceList, paneList) {
   const targets = [];
   for (const p of paneList) {
     if (!p.terminal || !p.cwd) continue;
-    targets.push({ machine: machineByTab.get(p.tab) ?? null, cwd: p.cwd });
+    if (!machineByTab.has(p.tab)) continue;
+    targets.push({ machine: machineByTab.get(p.tab), cwd: p.cwd });
   }
   return targets;
+}
+
+function countKnownProjects(targets, entries) {
+  const keys = new Set();
+  for (const t of targets) {
+    const entry = entries.get(JSON.stringify([t.machine ?? null, t.cwd]));
+    if (entry?.kind === "git") {
+      keys.add(JSON.stringify([t.machine ?? null, entry.commonDir]));
+    }
+  }
+  return keys.size;
 }
 
 export default class ProjectTree extends View {
@@ -210,7 +237,6 @@ export default class ProjectTree extends View {
     this.disposed = false;
     this.localCollapsed = new Set();
     this.localHelperFolds = {};
-    this.measuredWidth = null;
 
     if (this.role === "menu") {
       this.menu = new ProjectMenu(props(), cx, {
@@ -218,11 +244,13 @@ export default class ProjectTree extends View {
         h_flex,
         v_flex,
         svg,
+        ScrollHandle,
         run,
         openOverlay,
         closeOverlay,
         props,
         spaces,
+        machines,
         toggleCollapse: (key) => toggleCollapsedKey(key, this.localCollapsed),
       });
       return;
@@ -235,43 +263,13 @@ export default class ProjectTree extends View {
     this.revealedId = null;
     this.revealedIdx = -1;
     this.lastNarrow = null;
-    this.wasActive = false;
+    this.wasVisible = false;
     this.lastTargetSig = "";
     this.needsNotify = false;
-    this.activeTickCx = null;
     this.probeManager = new ProbeManager({
-      execFn: (cmd, args, opts) =>
-        new Promise((resolve, reject) => {
-          const hostCx = this.activeTickCx;
-          if (!hostCx || this.disposed) {
-            reject(new Error("no active context"));
-            return;
-          }
-          hostCx.spawn(async (spawnCx) => {
-            let settledRes;
-            let settledErr;
-            let failed = false;
-            try {
-              settledRes = await exec(cmd, args, opts);
-            } catch (err) {
-              settledErr = err;
-              failed = true;
-            }
-            this.activeTickCx = spawnCx;
-            try {
-              if (failed) reject(settledErr);
-              else resolve(settledRes);
-              await Promise.resolve();
-            } finally {
-              if (this.activeTickCx === spawnCx) this.activeTickCx = null;
-            }
-            if (!this.disposed) {
-              this.needsNotify = false;
-              spawnCx.notify();
-            }
-          });
-        }),
+      execFn: exec,
       nowFn: () => Date.now(),
+      canProbeFn: () => !this.disposed && projectsVisible(),
       onUpdate: () => this.onProbeUpdate(),
     });
 
@@ -283,24 +281,21 @@ export default class ProjectTree extends View {
 
   close() {
     this.disposed = true;
-    this.activeTickCx = null;
     this.timer?.cancel();
     this.timer = null;
     this.probeManager?.dispose();
+    this.menu?.close?.();
+    this.menu = null;
     this.scroll?.release();
     this.scroll = null;
   }
 
-  publishProjectCount(spaceList, paneList, termList, agentList) {
-    if (checking() || this.disposed) return;
-    const model = buildProjectModel({
-      spaces: spaceList,
-      panes: paneList,
-      terminals: termList,
-      agents: agentList,
-      probes: this.probeManager.entries,
-    });
-    const count = model.projects.length;
+  publishProjectCount(targets) {
+    if (checking() || this.disposed || !this.probeManager) return;
+    for (const state of this.probeManager.machines.values()) {
+      if (state.inFlight) return;
+    }
+    const count = countKnownProjects(targets, this.probeManager.entries);
     if (shared(COUNT_KEY) !== count) {
       setShared(COUNT_KEY, count);
     }
@@ -309,44 +304,63 @@ export default class ProjectTree extends View {
   onProbeUpdate() {
     if (this.disposed) return;
     this.needsNotify = true;
-    if (isProjectsActive()) {
-      this.publishProjectCount(spaces(), panes(), terminals(), agents());
+    if (projectsVisible()) {
+      const targets = collectProbeTargets(spaces(), panes());
+      this.publishProjectCount(targets);
     }
+  }
+
+  makeTickExec(tickCx) {
+    return (cmd, args, opts) =>
+      new Promise((resolve, reject) => {
+        if (this.disposed) {
+          reject(new Error("disposed"));
+          return;
+        }
+        tickCx.spawn(async (spawnCx) => {
+          try {
+            const res = await exec(cmd, args, opts);
+            resolve(res);
+          } catch (err) {
+            reject(err);
+          }
+          await Promise.resolve();
+          if (!this.disposed && this.needsNotify) {
+            this.needsNotify = false;
+            spawnCx.notify();
+          }
+        });
+      });
   }
 
   tick(cx) {
     if (this.disposed || checking() || !this.probeManager) return;
-    const visible = window()?.visible !== false;
-    const active = isProjectsActive() && visible;
+    const visible = projectsVisible();
 
-    if (!active) {
-      if (this.wasActive) {
-        this.wasActive = false;
+    if (!visible) {
+      if (this.wasVisible) {
+        this.wasVisible = false;
         this.lastTargetSig = "";
         this.probeManager.pause();
       }
       return;
     }
 
-    const justActivated = !this.wasActive;
-    this.wasActive = true;
+    const justActivated = !this.wasVisible;
+    this.wasVisible = true;
     if (justActivated) this.probeManager.resume();
 
-    const sp = spaces();
-    const ps = panes();
-    const targets = collectProbeTargets(sp, ps);
+    const targets = collectProbeTargets(spaces(), panes());
     const sig = targets.map((t) => `${t.machine ?? ""}\0${t.cwd}`).join("\n");
 
-    this.activeTickCx = cx;
-    try {
-      this.probeManager.sync(targets, { force: justActivated });
-    } finally {
-      this.activeTickCx = null;
-    }
+    this.probeManager.sync(targets, {
+      force: justActivated,
+      execOverride: this.makeTickExec(cx),
+    });
 
     if (justActivated || sig !== this.lastTargetSig) {
       this.lastTargetSig = sig;
-      this.publishProjectCount(sp, ps, terminals(), agents());
+      this.publishProjectCount(targets);
     }
     if (this.needsNotify) {
       this.needsNotify = false;
@@ -355,8 +369,10 @@ export default class ProjectTree extends View {
   }
 
   openMenu(target) {
-    const activeSpaceId = spaces().find((s) => s.active)?.id ?? null;
-    const items = buildMenuItems(target, { activeSpaceId });
+    const liveSpaces = spaces();
+    const liveMachines = machines();
+    const activeSpaceId = liveSpaces.find((s) => s.active)?.id ?? null;
+    const items = buildMenuItems(target, { activeSpaceId, liveSpaces, liveMachines });
     if (!items.length) return;
     const extraHeight = items.reduce(
       (acc, item) => acc + (item.sublabel ? 44 : 32) + (item.separated ? 9 : 0),
@@ -365,15 +381,17 @@ export default class ProjectTree extends View {
     openOverlay({
       mod: "project-tree",
       kind: "popup",
-      width: 236,
+      width: 244,
       height: Math.min(340, Math.max(88, extraHeight)),
       props: { role: "menu", target },
     });
   }
 
   handleAddTab(worktree) {
-    const activeSpaceId = spaces().find((s) => s.active)?.id ?? null;
-    const target = resolveNewTabTarget(worktree, activeSpaceId);
+    const liveSpaces = spaces();
+    const liveMachines = machines();
+    const activeSpaceId = liveSpaces.find((s) => s.active)?.id ?? null;
+    const target = resolveNewTabTarget(worktree, activeSpaceId, { liveSpaces, liveMachines });
     if (target.kind === "direct") {
       run("tab.new", { space: target.spaceId, folder: target.folder });
     } else if (target.kind === "pick") {
@@ -419,7 +437,7 @@ export default class ProjectTree extends View {
 
     const spaceCount = spaces().length;
     const rawProjectCount = shared(COUNT_KEY);
-    const projectCount = typeof rawProjectCount === "number" ? rawProjectCount : null;
+    const projectCount = active && typeof rawProjectCount === "number" ? rawProjectCount : null;
 
     const pill = (id, label, count, child, on) =>
       h_flex()
@@ -697,6 +715,7 @@ export default class ProjectTree extends View {
     }
 
     if (row.kind === "section") {
+      const statusEl = row.collapsed ? statusMark(t, row.status) : null;
       return h_flex()
         .id(row.id)
         .h(26)
@@ -714,7 +733,8 @@ export default class ProjectTree extends View {
         })
         .child(icon(row.collapsed ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
         .child(div().text_size(11).font_medium().text_color(t.dim).child(row.label))
-        .child(div().text_size(10.5).text_color(t.dim).child(String(row.count)));
+        .child(div().flex_1().text_size(10.5).text_color(t.dim).child(String(row.count)))
+        .when(Boolean(statusEl), (el) => el.child(statusEl));
     }
 
     if (row.kind === "helper") {
@@ -733,6 +753,7 @@ export default class ProjectTree extends View {
         .cursor_pointer()
         .when(row.focused, (el) => el.bg(t.selected))
         .when(!row.focused, (el) => el.hover((s) => s.bg(t.hover)))
+        .tooltip(h.label)
         .on_click(() => run("terminal.peek", { terminal: h.address }))
         .child(div().flex_none().text_size(11).text_color(t.dim).child("↳"))
         .child(appIcon(h.program, 13, t, false))
@@ -764,7 +785,13 @@ export default class ProjectTree extends View {
           ? pane.mod
           : null;
 
-    const tipParts = [pane.spaceName, pane.tabName, pane.cwd ? shortPath(pane.cwd, pane.machine, userHome) : null, pane.machine].filter(Boolean);
+    const tipParts = [
+      pane.label,
+      pane.spaceName,
+      pane.tabName,
+      pane.cwd ? shortPath(pane.cwd, pane.machine, userHome) : null,
+      pane.machine,
+    ].filter(Boolean);
 
     return h_flex()
       .id(row.id)
@@ -893,13 +920,6 @@ export default class ProjectTree extends View {
       .size_full()
       .min_h(0)
       .text_size(12.5)
-      .on_size_change((size, cx) => {
-        const next = Math.round(size.width);
-        if (this.measuredWidth !== next) {
-          this.measuredWidth = next;
-          cx.notify();
-        }
-      })
       .when(rows.length === 0, (el) =>
         el.child(
           div()
@@ -933,7 +953,7 @@ export default class ProjectTree extends View {
     }
     const root = layout();
     const sidebar = findNode(root, SIDEBAR.id);
-    const width = sidebar?.size?.px ?? this.measuredWidth ?? DEFAULT_SIDEBAR_WIDTH;
+    const width = sidebar?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
     const narrow = !expanded(width);
     if (this.role === "switcher") {
       return this.renderSwitcher(t, narrow);

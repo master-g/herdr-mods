@@ -330,7 +330,7 @@ test("menu.js P0-1 & P0-3 safety: multi-wt project only toggles collapse, Remove
     height: 260,
     props: { action: "new", folder: "/wt/feat", machine: "box-1" },
   });
-  const openWt = wtItems.find((i) => i.id === "open-worktree");
+  const openWt = wtItems.find((i) => i.id === "browse-worktrees");
   assert.deepEqual(openWt.action.spec, {
     mod: "worktree",
     kind: "dialog",
@@ -339,7 +339,7 @@ test("menu.js P0-1 & P0-3 safety: multi-wt project only toggles collapse, Remove
     props: { action: "open", folder: "/wt/feat", machine: "box-1" },
   });
 
-  // P0-1: Remove worktree is ALWAYS disabled when panes exist
+  // P0-1: Remove worktree is ALWAYS disabled in v1
   const rmWt = wtItems.find((i) => i.id === "remove-worktree");
   assert.equal(rmWt.disabled, true);
   assert.equal(rmWt.sublabel, "Close panes in this worktree first");
@@ -360,15 +360,32 @@ test("menu.js P0-1 & P0-3 safety: multi-wt project only toggles collapse, Remove
   });
   assert.equal(buildMenuItems(wtSub, { activeSpaceId: "sp-a" }).some((i) => i.id === "remove-worktree"), false);
 
-  // Execute every item via ProjectMenu and assert ZERO space.close commands are ever emitted
+  // Execute every item via ProjectMenu with valid live spaces/machines and assert ZERO space.close emitted
   const ranCommands = [];
   const openedOverlays = [];
   const closedOverlays = [];
+  let focusReleased = false;
+  let scrollReleased = false;
+  const scrolledTo = [];
   const menu = new ProjectMenu(
     { target: wtLinked },
-    { focus_handle: () => ({ focus: () => {} }) },
+    { focus_handle: () => ({ focus: () => {}, release: () => { focusReleased = true; } }) },
     {
-      spaces: () => [{ id: "sp-local", active: true }],
+      ScrollHandle: {
+        new: () => ({
+          scroll_to_item: (idx) => scrolledTo.push(idx),
+          release: () => { scrollReleased = true; },
+        }),
+      },
+      spaces: () => [
+        { id: "sp-local", name: "Local", active: true, machine: null },
+        { id: "sp-a", name: "Alpha", active: false, machine: "box-1" },
+        { id: "sp-b", name: "Beta", active: false, machine: "box-1" },
+      ],
+      machines: () => [
+        { name: null, layout: "ready" },
+        { name: "box-1", layout: "ready" },
+      ],
       props: () => ({ overlay: "ov-1" }),
       run: (cmd, args) => ranCommands.push({ cmd, args }),
       openOverlay: (spec) => openedOverlays.push(spec),
@@ -376,10 +393,132 @@ test("menu.js P0-1 & P0-3 safety: multi-wt project only toggles collapse, Remove
       toggleCollapse: () => {},
     }
   );
-  for (const item of menu.items()) {
+  const liveItems = menu.items();
+  menu.moveSelection(liveItems, 1);
+  assert.deepEqual(scrolledTo, [1]);
+  for (const item of liveItems) {
     menu.execute(item);
   }
   assert.equal(ranCommands.some((c) => c.cmd === "space.close"), false);
   assert.equal(openedOverlays.some((o) => o.props?.space !== undefined), false);
-  assert.equal(closedOverlays.length, 4); // 2 new-tab + new-worktree + open-worktree; remove-worktree disabled
+  assert.equal(closedOverlays.length, 4);
+  menu.close();
+  assert.equal(focusReleased, true);
+  assert.equal(scrollReleased, true);
+});
+
+test("P1-2 regression: stale Space or offline machine disables menu actions and blocks execution", () => {
+  const wtRemote = serializeWorktreeTarget({
+    key: "wt-r",
+    toplevel: "/srv/app",
+    machine: "box-1",
+    repoName: "app",
+    wtName: "app",
+    branch: "main",
+    linked: false,
+    submodule: false,
+    panes: [{ paneId: "p1" }],
+    spaces: [{ id: "box-1/s1", name: "Remote", active: false, machine: "box-1" }],
+  });
+
+  // Space vanished while remote machine is still ready -> New tab disabled, worktree dialogs remain enabled
+  const vanished = buildMenuItems(wtRemote, {
+    activeSpaceId: "sp-local",
+    liveSpaces: [{ id: "sp-local", name: "Local", active: true, machine: null }],
+    liveMachines: [
+      { name: null, layout: "ready" },
+      { name: "box-1", layout: "ready" },
+    ],
+  });
+  assert.equal(vanished.find((i) => i.id === "new-tab").disabled, true);
+  assert.equal(vanished.find((i) => i.id === "new-worktree").disabled, false);
+
+  // Machine offline -> all actions disabled and execute() emits nothing even if handed a stale item snapshot
+  const staleItems = buildMenuItems(wtRemote, { activeSpaceId: "sp-local" });
+  const ran = [];
+  const opened = [];
+  const menu = new ProjectMenu(
+    { target: wtRemote },
+    { focus_handle: () => ({ focus: () => {}, release: () => {} }) },
+    {
+      spaces: () => [{ id: "sp-local", name: "Local", active: true, machine: null }],
+      machines: () => [
+        { name: null, layout: "ready" },
+        { name: "box-1", layout: "unavailable" },
+      ],
+      props: () => ({ overlay: "ov-2" }),
+      run: (cmd, args) => ran.push({ cmd, args }),
+      openOverlay: (spec) => opened.push(spec),
+      closeOverlay: () => {},
+      toggleCollapse: () => {},
+    }
+  );
+  assert.equal(menu.items().every((i) => i.disabled), true);
+  for (const stale of staleItems) menu.execute(stale);
+  assert.equal(ran.length, 0);
+  assert.equal(opened.length, 0);
+});
+
+test("P1-6 & P2 regressions: collapsed ancestor reveals blocked helper and focused pane, tabNamed fallback and program prefix strip work, rail jumps to blocked helper", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "Named Tab", named: true }] },
+  ];
+  const panes = [
+    makePane({
+      pane: "p-shell",
+      terminal: "t-shell",
+      tab: "tab1",
+      title: "~/repos/app",
+      cwd: "/repos/app",
+      branch: "main",
+      status: "idle",
+      program: { key: "fish", name: "fish", icon: null, tint: true, shell: true, agent: false },
+    }),
+    makePane({
+      pane: "p-agy",
+      terminal: "t-agy",
+      tab: "tab1",
+      title: "Antigravity CLI · Wayfinder Command Usage",
+      cwd: "/repos/app",
+      branch: "main",
+      status: "working",
+      program: { key: "antigravity", name: "Antigravity CLI", icon: null, tint: false, shell: false, agent: true },
+    }),
+  ];
+  const terminals = [
+    { address: "t-shell", state: "live", parent: null },
+    { address: "t-agy", state: "live", parent: null },
+    { address: "t-blocked-h", state: "live", parent: "t-shell", name: "Sub Worker", status: "blocked" },
+  ];
+  const probes = new Map([[probeKey(null, "/repos/app"), gitProbe("/repos/app", "/repos/app/.git")]]);
+
+  const model = buildProjectModel({ spaces, panes, terminals, probes });
+  const proj = model.projects[0];
+  const shellPane = proj.panes.find((p) => p.paneId === "p-shell");
+  const agyPane = proj.panes.find((p) => p.paneId === "p-agy");
+
+  // P2-4.2: manually named tab used when terminal title is a path
+  assert.equal(shellPane.label, "Named Tab");
+  // P2-4.4: redundant program prefix stripped from live title
+  assert.equal(agyPane.label, "Wayfinder Command Usage");
+
+  // P1-6: collapsed project temporarily opens to reveal blocked helper without mutating collapsed set
+  const collapsed = new Set([proj.key]);
+  const rowsWithBlocked = flattenTreeRows(model, { focusedPaneId: null, collapsed, helpersDefault: "folded" });
+  assert.equal(rowsWithBlocked.some((r) => r.kind === "helper" && r.helper.address === "t-blocked-h"), true);
+  assert.equal(collapsed.has(proj.key), true);
+
+  // P2-4.4: rail jumps to pane owning blocked helper even when another pane in same project is focused
+  const rail = buildRailItems(model, "p-agy");
+  assert.equal(rail[0].jumpPaneId, "p-shell");
+
+  // Once unblocked, collapsed project stays collapsed unless focused pane is inside
+  terminals[2].status = "working";
+  const modelUnblocked = buildProjectModel({ spaces, panes, terminals, probes });
+  const rowsCollapsed = flattenTreeRows(modelUnblocked, { focusedPaneId: "other-pane", collapsed });
+  assert.equal(rowsCollapsed.length, 1);
+  assert.equal(rowsCollapsed[0].collapsed, true);
+
+  const rowsFocused = flattenTreeRows(modelUnblocked, { focusedPaneId: "p-agy", collapsed });
+  assert.equal(rowsFocused.some((r) => r.kind === "pane" && r.pane.paneId === "p-agy"), true);
 });

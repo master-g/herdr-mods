@@ -67,14 +67,27 @@ export function buildBatchScript() {
     '    *) return 1 ;;',
     '  esac',
     '}',
+    'is_not_repo() {',
+    '  case "$1" in',
+    '    *"not a git repository"*|*"Not a git repository"*) return 0 ;;',
+    '    *) return 1 ;;',
+    '  esac',
+    '}',
     'resolve_abs() {',
     '  out_x=$( (cd "$1" && cd "$2" && pwd -P) 2>/dev/null; s=$?; printf x; exit "$s" )',
     '  s=$?',
     '  if [ "$s" -ne 0 ]; then return 1; fi',
     '  out=${out_x%x}',
     '  out=${out%"$nl"}',
-    '  RESOLVED=$out',
-    '  return 0',
+    '  case "$out" in',
+    '    /*) RESOLVED=$out; return 0 ;;',
+    '    *) return 1 ;;',
+    '  esac',
+    '}',
+    'run_git_err() {',
+    '  err_x=$(LC_ALL=C git -C "$1" --no-optional-locks -c core.fsmonitor=false rev-parse --show-toplevel 2>&1 >/dev/null; printf x)',
+    '  GIT_ERR=${err_x%x}',
+    '  GIT_ERR=${GIT_ERR%"$nl"}',
     '}',
     'has_git=0',
     'if command -v git >/dev/null 2>&1; then has_git=1; fi',
@@ -85,53 +98,78 @@ export function buildBatchScript() {
     '  elif [ "$has_git" -eq 0 ]; then',
     '    printf "%d\\0NOGITBIN\\0\\0\\0" "$i"',
     '  else',
-    '    top_x=$(git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --path-format=absolute --show-toplevel 2>/dev/null; s=$?; printf x; exit "$s")',
+    '    top_x=$(LC_ALL=C git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --path-format=absolute --show-toplevel 2>/dev/null; s=$?; printf x; exit "$s")',
     '    st=$?',
     '    top=${top_x%x}',
     '    top=${top%"$nl"}',
     '    if [ "$st" -eq 0 ] && [ -n "$top" ] && ! is_pf_echo "$top"; then',
-    '      common_x=$(git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --path-format=absolute --git-common-dir 2>/dev/null; s=$?; printf x; exit "$s")',
+    '      common_x=$(LC_ALL=C git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --path-format=absolute --git-common-dir 2>/dev/null; s=$?; printf x; exit "$s")',
     '      cst=$?',
     '      common=${common_x%x}',
     '      common=${common%"$nl"}',
     '      if [ "$cst" -ne 0 ] || [ -z "$common" ] || is_pf_echo "$common"; then',
-    '        common_x=$(git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --git-common-dir 2>/dev/null; s=$?; printf x; exit "$s")',
+    '        common_x=$(LC_ALL=C git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --git-common-dir 2>/dev/null; s=$?; printf x; exit "$s")',
     '        cst=$?',
     '        common=${common_x%x}',
     '        common=${common%"$nl"}',
     '        if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
     '          case "$common" in',
     '            /*) ;;',
-    '            *) if resolve_abs "$d" "$common"; then common=$RESOLVED; fi ;;',
+    '            *) if resolve_abs "$d" "$common"; then common=$RESOLVED; else cst=1; fi ;;',
     '          esac',
     '        fi',
     '      fi',
+    '      case "$common" in',
+    '        /*) ;;',
+    '        *) cst=1 ;;',
+    '      esac',
     '      if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
     '        printf "%d\\0OK\\0%s\\0%s\\0" "$i" "$top" "$common"',
     '      else',
-    '        printf "%d\\0NOGIT\\0\\0\\0" "$i"',
+    '        run_git_err "$d"',
+    '        if is_not_repo "$GIT_ERR"; then',
+    '          printf "%d\\0NOGIT\\0\\0\\0" "$i"',
+    '        else',
+    '          printf "%d\\0GITERR\\0%s\\0\\0" "$i" "$GIT_ERR"',
+    '        fi',
     '      fi',
     '    else',
-    '      top_x=$(git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null; s=$?; printf x; exit "$s")',
+    '      top_x=$(LC_ALL=C git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null; s=$?; printf x; exit "$s")',
     '      st=$?',
     '      top=${top_x%x}',
     '      top=${top%"$nl"}',
     '      if [ "$st" -ne 0 ] || [ -z "$top" ]; then',
-    '        printf "%d\\0NOGIT\\0\\0\\0" "$i"',
+    '        run_git_err "$d"',
+    '        if is_not_repo "$GIT_ERR"; then',
+    '          printf "%d\\0NOGIT\\0\\0\\0" "$i"',
+    '        else',
+    '          printf "%d\\0GITERR\\0%s\\0\\0" "$i" "$GIT_ERR"',
+    '        fi',
     '      else',
     '        if resolve_abs "$top" "."; then top=$RESOLVED; fi',
-    '        common_x=$(git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --git-common-dir 2>/dev/null; s=$?; printf x; exit "$s")',
+    '        common_x=$(LC_ALL=C git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --git-common-dir 2>/dev/null; s=$?; printf x; exit "$s")',
     '        cst=$?',
     '        common=${common_x%x}',
     '        common=${common%"$nl"}',
     '        if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
     '          case "$common" in',
     '            /*) ;;',
-    '            *) if resolve_abs "$d" "$common"; then common=$RESOLVED; fi ;;',
+    '            *) if resolve_abs "$d" "$common"; then common=$RESOLVED; else cst=1; fi ;;',
     '          esac',
+    '        fi',
+    '        case "$common" in',
+    '          /*) ;;',
+    '          *) cst=1 ;;',
+    '        esac',
+    '        if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
     '          printf "%d\\0OK\\0%s\\0%s\\0" "$i" "$top" "$common"',
     '        else',
-    '          printf "%d\\0NOGIT\\0\\0\\0" "$i"',
+    '          run_git_err "$d"',
+    '          if is_not_repo "$GIT_ERR"; then',
+    '            printf "%d\\0NOGIT\\0\\0\\0" "$i"',
+    '          else',
+    '            printf "%d\\0GITERR\\0%s\\0\\0" "$i" "$GIT_ERR"',
+    '          fi',
     '        fi',
     '      fi',
     '    fi',
@@ -146,7 +184,8 @@ export function parseBatchStdout(cwds, stdout) {
   if (typeof stdout !== "string" || stdout.length === 0) return results;
 
   const parts = stdout.split("\0");
-  for (let i = 0; i + 3 < parts.length; i += 4) {
+  const completeFieldCount = stdout.endsWith("\0") ? parts.length - 1 : parts.length - (parts.length % 4 || 4);
+  for (let i = 0; i + 3 < completeFieldCount; i += 4) {
     const idxStr = parts[i];
     if (!/^\d+$/.test(idxStr)) continue;
     const idx = Number(idxStr);
@@ -163,8 +202,10 @@ export function parseBatchStdout(cwds, stdout) {
       results.set(cwd, { kind: "non-git" });
     } else if (status === "NOGITBIN") {
       results.set(cwd, { kind: "unavailable", error: "git not installed" });
+    } else if (status === "GITERR") {
+      results.set(cwd, { kind: "unavailable", error: toplevel || "git probe failed" });
     } else if (status === "OK") {
-      if (toplevel && commonDir) {
+      if (toplevel && commonDir && (commonDir.startsWith("/") || /^[A-Za-z]:[\\/]/.test(commonDir))) {
         results.set(cwd, classifyGitPaths(toplevel, commonDir));
       } else {
         results.set(cwd, { kind: "unavailable", error: "incomplete git probe record" });
@@ -185,6 +226,7 @@ export class ProbeManager {
     execFn,
     nowFn = () => Date.now(),
     onUpdate = () => {},
+    canProbeFn = () => true,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     retryBackoffMs = DEFAULT_RETRY_BACKOFF_MS,
     staleMs = DEFAULT_STALE_MS,
@@ -192,6 +234,7 @@ export class ProbeManager {
     this.execFn = execFn;
     this.nowFn = nowFn;
     this.onUpdate = onUpdate;
+    this.canProbeFn = canProbeFn;
     this.timeoutMs = timeoutMs;
     this.retryBackoffMs = retryBackoffMs;
     this.staleMs = staleMs;
@@ -214,7 +257,8 @@ export class ProbeManager {
     if (!state) {
       state = {
         machine: key,
-        status: "idle",
+        inFlight: false,
+        inFlightVersion: 0,
         version: 0,
         dirty: false,
         forceRefresh: false,
@@ -234,8 +278,8 @@ export class ProbeManager {
     return now - rec.checkedAt >= this.staleMs;
   }
 
-  sync(targets, { force = false } = {}) {
-    if (this.disposed || this.paused) return;
+  sync(targets, { force = false, execOverride = null } = {}) {
+    if (this.disposed || this.paused || !this.canProbeFn()) return;
     const now = this.nowFn();
     const byMachine = new Map();
     const activeKeys = new Set();
@@ -264,9 +308,8 @@ export class ProbeManager {
         state.pendingCwds.clear();
         state.dirty = false;
         state.forceRefresh = false;
-        if (state.status === "running") {
+        if (state.inFlight) {
           state.version += 1;
-          state.status = "idle";
         }
       }
     }
@@ -276,25 +319,27 @@ export class ProbeManager {
       state.pendingCwds = cwds;
       if (force) state.forceRefresh = true;
 
-      let shouldRun = false;
-      for (const cwd of cwds) {
-        if (this._needsProbe(machine, cwd, now, state.forceRefresh)) {
-          shouldRun = true;
-          break;
+      let shouldRun = state.dirty;
+      if (!shouldRun) {
+        for (const cwd of cwds) {
+          if (this._needsProbe(machine, cwd, now, state.forceRefresh)) {
+            shouldRun = true;
+            break;
+          }
         }
       }
       if (!shouldRun) continue;
 
-      if (state.status === "running") {
+      if (state.inFlight) {
         state.dirty = true;
       } else {
-        this._runMachine(machine, state);
+        this._runMachine(machine, state, execOverride);
       }
     }
   }
 
-  _runMachine(machine, state) {
-    if (this.disposed || this.paused) return;
+  _runMachine(machine, state, execOverride) {
+    if (this.disposed || this.paused || !this.canProbeFn() || state.inFlight) return;
     const now = this.nowFn();
     const force = state.forceRefresh;
     const cwdsToProbe = [...state.pendingCwds]
@@ -302,16 +347,16 @@ export class ProbeManager {
       .sort();
 
     if (cwdsToProbe.length === 0) {
-      state.status = "idle";
       state.dirty = false;
       state.forceRefresh = false;
       return;
     }
 
-    state.status = "running";
+    state.inFlight = true;
     state.dirty = false;
     state.forceRefresh = false;
     const runVersion = ++state.version;
+    state.inFlightVersion = runVersion;
 
     for (const cwd of cwdsToProbe) {
       const key = probeKey(machine, cwd);
@@ -320,10 +365,11 @@ export class ProbeManager {
       }
     }
 
+    const runner = execOverride ?? this.execFn;
     let pending;
     try {
       pending = Promise.resolve(
-        this.execFn("sh", ["-c", this.script, "_", ...cwdsToProbe], {
+        runner("sh", ["-c", this.script, "_", ...cwdsToProbe], {
           on: machine,
           timeout: this.timeoutMs,
         })
@@ -338,7 +384,13 @@ export class ProbeManager {
   }
 
   _handleResult(machine, state, runVersion, cwdsToProbe, result, error) {
-    if (this.disposed || this.paused || state.version !== runVersion) return;
+    if (state.inFlightVersion === runVersion) {
+      state.inFlight = false;
+    }
+
+    if (this.disposed || this.paused || !this.canProbeFn() || state.version !== runVersion) {
+      return;
+    }
 
     const now = this.nowFn();
     if (!error) {
@@ -371,12 +423,7 @@ export class ProbeManager {
       }
     }
 
-    state.status = "idle";
     this.onUpdate();
-
-    if (state.dirty && !this.disposed && !this.paused) {
-      this._runMachine(machine, state);
-    }
   }
 
   _commitEntry(key, entry, now) {
@@ -404,7 +451,6 @@ export class ProbeManager {
     this.paused = true;
     for (const state of this.machines.values()) {
       state.version += 1;
-      state.status = "idle";
       state.dirty = false;
       state.forceRefresh = false;
     }
