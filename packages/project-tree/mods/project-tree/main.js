@@ -1,0 +1,943 @@
+import { View, div, image, svg } from "gpui-kit";
+import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import {
+  agents,
+  checking,
+  closeOverlay,
+  exec,
+  focused,
+  home,
+  layout,
+  layoutOptions,
+  openOverlay,
+  panes,
+  props,
+  run,
+  setShared,
+  shared,
+  spaces,
+  terminals,
+  theme,
+  window,
+} from "herdr";
+import { ProbeManager } from "./probe.js";
+import { buildProjectModel, buildRailItems, flattenTreeRows, resolveNewTabTarget } from "./model.js";
+import { ProjectMenu, buildMenuItems } from "./menu.js";
+
+const STACK_ID = "sidebar-mode";
+const NATIVE_CHILD = "sidebar-lists";
+const PROJECT_CHILD = "project-tree";
+
+const SIDEBAR = { id: "sidebar" };
+const MARGIN = { id: "sheet-left-margin" };
+const DEFAULT_SIDEBAR_WIDTH = 268;
+const COLLAPSED_KEY = "projectTree.collapsed";
+const HELPER_FOLDS_KEY = "projectTree.helperFolds";
+const COUNT_KEY = "projectTree.count";
+const RAIL_CELL = 36;
+
+const expanded = (width) => typeof width === "number" && width >= 160;
+const railWidth = () => (window()?.platform === "macos" ? 76 : 44);
+const sidebarMode = () => (layoutOptions().sidebar_button === "hide" ? "hide" : "rail");
+const sidebarWidthKey = (name = shared("layout")) => JSON.stringify(["sidebar.width", name]);
+const resizeSidebar = (px) => run("layout.resize", { ...SIDEBAR, px });
+const hideSidebar = () => {
+  run("layout.hide", SIDEBAR);
+  run("layout.show", MARGIN);
+};
+const showSidebar = () => {
+  run("layout.show", SIDEBAR);
+  run("layout.hide", MARGIN);
+};
+
+function findNode(node, id) {
+  if (!node) return null;
+  if (node.id === id) return node;
+  for (const child of node.children ?? []) {
+    const hit = findNode(child, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function rememberWidth(root, sidebar) {
+  if (!sidebar || (!sidebar.hidden && expanded(sidebar.size?.px))) return;
+  const key = sidebarWidthKey();
+  if (expanded(shared(key))) return;
+  const source = root?.cloned_from?.name;
+  const inherited = [
+    sidebar.size?.px,
+    source ? shared(sidebarWidthKey(source)) : null,
+    shared("sidebar.width"),
+  ].find(expanded);
+  if (inherited !== undefined) setShared(key, inherited);
+}
+
+function toggleSidebar() {
+  const root = layout();
+  const sidebar = findNode(root, SIDEBAR.id);
+  if (!sidebar) return;
+  const width = sidebar.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+  if (sidebar.hidden || !expanded(width)) {
+    rememberWidth(root, sidebar);
+    const remembered = shared(sidebarWidthKey());
+    resizeSidebar(expanded(width) ? width : expanded(remembered) ? remembered : DEFAULT_SIDEBAR_WIDTH);
+    if (sidebar.hidden) showSidebar();
+    return;
+  }
+  setShared(sidebarWidthKey(), width);
+  if (sidebarMode() === "hide") hideSidebar();
+  else resizeSidebar(railWidth());
+}
+
+function activeStackChild() {
+  const stack = findNode(layout(), STACK_ID);
+  return stack?.active ?? NATIVE_CHILD;
+}
+
+function isProjectsActive() {
+  return activeStackChild() === PROJECT_CHILD;
+}
+
+function readCollapsedSet(fallback) {
+  const raw = shared(COLLAPSED_KEY);
+  if (Array.isArray(raw)) return new Set(raw.filter((x) => typeof x === "string"));
+  return fallback;
+}
+
+function readHelperFolds(fallback) {
+  const raw = shared(HELPER_FOLDS_KEY);
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  return fallback;
+}
+
+function toggleCollapsedKey(key, localFallback) {
+  const next = new Set(readCollapsedSet(localFallback));
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  if (checking()) {
+    localFallback.clear();
+    for (const k of next) localFallback.add(k);
+  } else {
+    setShared(COLLAPSED_KEY, [...next]);
+  }
+}
+
+function toggleHelperFoldKey(address, currentFolded, localFallback) {
+  const next = { ...readHelperFolds(localFallback), [address]: !currentFolded };
+  if (checking()) {
+    Object.assign(localFallback, next);
+  } else {
+    setShared(HELPER_FOLDS_KEY, next);
+  }
+}
+
+function icon(name, size) {
+  return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
+}
+
+function appIcon(program, size, t, isModPane = false) {
+  if (program?.icon) {
+    return program.tint
+      ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
+      : image(program.icon).size(size).flex_none();
+  }
+  return icon(isModPane ? "files" : "terminal", size).text_color(t.dim);
+}
+
+function statusMark(t, status) {
+  if (!status) return null;
+  if (status === "blocked") {
+    return h_flex()
+      .h(16)
+      .px(5)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(4)
+      .bg(`${t.blocked}26`)
+      .text_color(t.blocked)
+      .text_size(10)
+      .font_semibold()
+      .child("!");
+  }
+  const slot = h_flex().w(14).flex_none().items_center().justify_center();
+  if (status === "working") {
+    return slot.child(icon("spinner", 12).text_color(t.working).spin(900));
+  }
+  const dot = div().size(7).rounded_full();
+  if (status === "done") return slot.child(dot.bg(t.done));
+  if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
+  return null;
+}
+
+function railDotColor(t, status) {
+  if (status === "blocked") return t.blocked;
+  if (status === "working") return t.working;
+  if (status === "done") return t.done;
+  return t.dim;
+}
+
+function shortPath(cwd, machine, userHome) {
+  if (!cwd) return "";
+  if (!machine && userHome) {
+    const cleanHome = userHome.replace(/\/+$/, "");
+    if (cwd === cleanHome) return "~";
+    if (cwd.startsWith(`${cleanHome}/`)) return `~${cwd.slice(cleanHome.length)}`;
+  }
+  return cwd;
+}
+
+function collectProbeTargets(spaceList, paneList) {
+  const machineByTab = new Map();
+  for (const s of spaceList) {
+    const machine = s.machine ?? null;
+    for (const tab of s.tabs ?? []) {
+      machineByTab.set(tab.id, machine);
+    }
+  }
+  const targets = [];
+  for (const p of paneList) {
+    if (!p.terminal || !p.cwd) continue;
+    targets.push({ machine: machineByTab.get(p.tab) ?? null, cwd: p.cwd });
+  }
+  return targets;
+}
+
+export default class ProjectTree extends View {
+  init(_props, cx) {
+    this.role = props()?.role ?? "tree";
+    this.disposed = false;
+    this.localCollapsed = new Set();
+    this.localHelperFolds = {};
+    this.measuredWidth = null;
+
+    if (this.role === "menu") {
+      this.menu = new ProjectMenu(props(), cx, {
+        div,
+        h_flex,
+        v_flex,
+        svg,
+        run,
+        openOverlay,
+        closeOverlay,
+        props,
+        spaces,
+        toggleCollapse: (key) => toggleCollapsedKey(key, this.localCollapsed),
+      });
+      return;
+    }
+
+    if (this.role !== "tree") return;
+
+    this.scroll = ScrollHandle.new();
+    this.hoveredRow = null;
+    this.revealedId = null;
+    this.revealedIdx = -1;
+    this.lastNarrow = null;
+    this.wasActive = false;
+    this.lastTargetSig = "";
+    this.needsNotify = false;
+    this.activeTickCx = null;
+    this.probeManager = new ProbeManager({
+      execFn: (cmd, args, opts) =>
+        new Promise((resolve, reject) => {
+          const hostCx = this.activeTickCx;
+          if (!hostCx || this.disposed) {
+            reject(new Error("no active context"));
+            return;
+          }
+          hostCx.spawn(async (spawnCx) => {
+            let settledRes;
+            let settledErr;
+            let failed = false;
+            try {
+              settledRes = await exec(cmd, args, opts);
+            } catch (err) {
+              settledErr = err;
+              failed = true;
+            }
+            this.activeTickCx = spawnCx;
+            try {
+              if (failed) reject(settledErr);
+              else resolve(settledRes);
+              await Promise.resolve();
+            } finally {
+              if (this.activeTickCx === spawnCx) this.activeTickCx = null;
+            }
+            if (!this.disposed) {
+              this.needsNotify = false;
+              spawnCx.notify();
+            }
+          });
+        }),
+      nowFn: () => Date.now(),
+      onUpdate: () => this.onProbeUpdate(),
+    });
+
+    if (checking()) return;
+
+    this.tick(cx);
+    this.timer = cx.timer.every(250, (tickCx) => this.tick(tickCx));
+  }
+
+  close() {
+    this.disposed = true;
+    this.activeTickCx = null;
+    this.timer?.cancel();
+    this.timer = null;
+    this.probeManager?.dispose();
+    this.scroll?.release();
+    this.scroll = null;
+  }
+
+  publishProjectCount(spaceList, paneList, termList, agentList) {
+    if (checking() || this.disposed) return;
+    const model = buildProjectModel({
+      spaces: spaceList,
+      panes: paneList,
+      terminals: termList,
+      agents: agentList,
+      probes: this.probeManager.entries,
+    });
+    const count = model.projects.length;
+    if (shared(COUNT_KEY) !== count) {
+      setShared(COUNT_KEY, count);
+    }
+  }
+
+  onProbeUpdate() {
+    if (this.disposed) return;
+    this.needsNotify = true;
+    if (isProjectsActive()) {
+      this.publishProjectCount(spaces(), panes(), terminals(), agents());
+    }
+  }
+
+  tick(cx) {
+    if (this.disposed || checking() || !this.probeManager) return;
+    const visible = window()?.visible !== false;
+    const active = isProjectsActive() && visible;
+
+    if (!active) {
+      if (this.wasActive) {
+        this.wasActive = false;
+        this.lastTargetSig = "";
+        this.probeManager.pause();
+      }
+      return;
+    }
+
+    const justActivated = !this.wasActive;
+    this.wasActive = true;
+    if (justActivated) this.probeManager.resume();
+
+    const sp = spaces();
+    const ps = panes();
+    const targets = collectProbeTargets(sp, ps);
+    const sig = targets.map((t) => `${t.machine ?? ""}\0${t.cwd}`).join("\n");
+
+    this.activeTickCx = cx;
+    try {
+      this.probeManager.sync(targets, { force: justActivated });
+    } finally {
+      this.activeTickCx = null;
+    }
+
+    if (justActivated || sig !== this.lastTargetSig) {
+      this.lastTargetSig = sig;
+      this.publishProjectCount(sp, ps, terminals(), agents());
+    }
+    if (this.needsNotify) {
+      this.needsNotify = false;
+      cx.notify();
+    }
+  }
+
+  openMenu(target) {
+    const activeSpaceId = spaces().find((s) => s.active)?.id ?? null;
+    const items = buildMenuItems(target, { activeSpaceId });
+    if (!items.length) return;
+    const extraHeight = items.reduce(
+      (acc, item) => acc + (item.sublabel ? 44 : 32) + (item.separated ? 9 : 0),
+      38
+    );
+    openOverlay({
+      mod: "project-tree",
+      kind: "popup",
+      width: 236,
+      height: Math.min(340, Math.max(88, extraHeight)),
+      props: { role: "menu", target },
+    });
+  }
+
+  handleAddTab(worktree) {
+    const activeSpaceId = spaces().find((s) => s.active)?.id ?? null;
+    const target = resolveNewTabTarget(worktree, activeSpaceId);
+    if (target.kind === "direct") {
+      run("tab.new", { space: target.spaceId, folder: target.folder });
+    } else if (target.kind === "pick") {
+      this.openMenu({
+        kind: "pick-space",
+        label: worktree.wtName,
+        folder: target.folder,
+        spaces: target.spaces,
+      });
+    }
+  }
+
+  renderSwitcher(t, narrow) {
+    const active = isProjectsActive();
+    const select = (child) => () => run("layout.select", { stack: STACK_ID, child });
+
+    if (narrow) {
+      const next = active ? NATIVE_CHILD : PROJECT_CHILD;
+      return h_flex()
+        .id("pt-switcher-rail")
+        .size_full()
+        .items_center()
+        .justify_center()
+        .child(
+          h_flex()
+            .id("pt-switch-btn")
+            .w(RAIL_CELL)
+            .h(22)
+            .items_center()
+            .justify_center()
+            .rounded(6)
+            .bg(t.hover)
+            .hover((s) => s.bg(t.selected).text_color(t.foreground))
+            .text_size(11)
+            .font_semibold()
+            .text_color(t.foreground)
+            .cursor_pointer()
+            .tooltip(active ? "Projects view (click for Spaces)" : "Spaces view (click for Projects)")
+            .on_click(select(next))
+            .child(active ? "P" : "S")
+        );
+    }
+
+    const spaceCount = spaces().length;
+    const rawProjectCount = shared(COUNT_KEY);
+    const projectCount = typeof rawProjectCount === "number" ? rawProjectCount : null;
+
+    const pill = (id, label, count, child, on) =>
+      h_flex()
+        .id(id)
+        .flex_1()
+        .h(20)
+        .gap(5)
+        .items_center()
+        .justify_center()
+        .rounded(5)
+        .cursor_pointer()
+        .text_size(11.5)
+        .when(on, (el) => el.bg(t.selected).text_color(t.foreground).font_medium())
+        .when(!on, (el) => el.text_color(t.dim).hover((s) => s.text_color(t.foreground)))
+        .on_click(select(child))
+        .child(label)
+        .when(count !== null, (el) =>
+          el.child(div().text_size(10.5).text_color(on ? t.muted : t.dim).child(String(count)))
+        );
+
+    return h_flex()
+      .id("pt-switcher")
+      .size_full()
+      .px(8)
+      .items_center()
+      .child(
+        h_flex()
+          .w_full()
+          .h(24)
+          .p(2)
+          .gap(2)
+          .rounded(7)
+          .bg(t.hover)
+          .items_center()
+          .child(pill("pt-mode-spaces", "Spaces", spaceCount, NATIVE_CHILD, !active))
+          .child(pill("pt-mode-projects", "Projects", projectCount, PROJECT_CHILD, active))
+      );
+  }
+
+  renderRail(t, model, focusedPaneId) {
+    const items = buildRailItems(model, focusedPaneId);
+    return v_flex()
+      .id("pt-rail")
+      .size_full()
+      .min_h(0)
+      .child(
+        v_flex()
+          .id("pt-rail-list")
+          .flex_1()
+          .min_h(0)
+          .pt(6)
+          .gap(4)
+          .overflow_y_scrollbar()
+          .mode("hover")
+          .children(
+            items.map((item) =>
+              h_flex()
+                .flex_none()
+                .justify_center()
+                .child(
+                  h_flex()
+                    .id(item.id)
+                    .relative()
+                    .w(RAIL_CELL)
+                    .h(28)
+                    .rounded(6)
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .tooltip(item.tooltip)
+                    .when(item.active, (el) => el.bg(t.selected).text_color(t.foreground))
+                    .when(!item.active, (el) =>
+                      el.text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+                    )
+                    .on_click(() => {
+                      if (item.jumpPaneId) run("pane.focus", { pane: item.jumpPaneId });
+                    })
+                    .child(div().text_size(11).font_semibold().child(item.abbr))
+                    .child(
+                      div()
+                        .absolute()
+                        .right(3)
+                        .top(3)
+                        .size(5)
+                        .rounded_full()
+                        .bg(railDotColor(t, item.status))
+                    )
+                    .when(item.paneCount > 1, (el) =>
+                      el.child(
+                        div()
+                          .absolute()
+                          .right(2)
+                          .bottom(1)
+                          .text_size(8.5)
+                          .text_color(t.dim)
+                          .child(String(item.paneCount))
+                      )
+                    )
+                )
+            )
+          )
+      )
+      .child(
+        h_flex()
+          .h(28)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .child(
+            div()
+              .id("pt-rail-expand")
+              .px(8)
+              .py(2)
+              .rounded(6)
+              .cursor_pointer()
+              .text_color(t.dim)
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .tooltip("Expand sidebar")
+              .on_click(toggleSidebar)
+              .child("»")
+          )
+      );
+  }
+
+  renderAddButton(t, id, worktree) {
+    return h_flex()
+      .id(`pt-add-${id}`)
+      .size(18)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(4)
+      .cursor_pointer()
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.selected).text_color(t.foreground))
+      .tooltip(`New tab in ${worktree.wtName}`)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.handleAddTab(worktree);
+      })
+      .child(icon("plus", 12));
+  }
+
+  renderRow(t, row, userHome) {
+    const hovered = this.hoveredRow === row.id;
+    const onHover = (over, cx) => {
+      if (over) {
+        if (this.hoveredRow !== row.id) {
+          this.hoveredRow = row.id;
+          cx.notify();
+        }
+      } else if (this.hoveredRow === row.id) {
+        this.hoveredRow = null;
+        cx.notify();
+      }
+    };
+
+    if (row.kind === "project") {
+      const p = row.project;
+      const statusEl = row.collapsed ? statusMark(t, p.status) : null;
+      return h_flex()
+        .id(row.id)
+        .h(27)
+        .mt(4)
+        .px(8)
+        .gap(5)
+        .flex_none()
+        .items_center()
+        .rounded(6)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_hover(onHover)
+        .on_click((_e, cx) => {
+          toggleCollapsedKey(row.collapseKey, this.localCollapsed);
+          cx.notify();
+        })
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          this.openMenu(row.menuTarget);
+        })
+        .child(icon(row.collapsed ? "chevron-right" : "chevron-down", 12).text_color(t.dim))
+        .when(Boolean(p.machine), (el) => el.child(icon("server", 11).text_color(t.dim)))
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12)
+            .font_medium()
+            .text_color(t.foreground)
+            .tooltip(p.repoRoot)
+            .child(p.repoName)
+        )
+        .when(row.collapsedWorktree && Boolean(row.branch), (el) =>
+          el.child(
+            div()
+              .max_w(92)
+              .flex_none()
+              .px(5)
+              .py(1)
+              .rounded(4)
+              .bg(t.hover)
+              .truncate()
+              .text_size(10.5)
+              .text_color(t.dim)
+              .tooltip(row.branch)
+              .child(row.branch)
+          )
+        )
+        .when(!row.collapsedWorktree && row.worktreeCount > 1, (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .text_size(10.5)
+              .text_color(t.dim)
+              .child(`${row.worktreeCount} wt`)
+          )
+        )
+        .when(Boolean(statusEl), (el) => el.child(statusEl))
+        .when(hovered && row.canAddTab, (el) => el.child(this.renderAddButton(t, row.id, row.addWorktree)));
+    }
+
+    if (row.kind === "worktree") {
+      const wt = row.worktree;
+      const wtLabel = wt.linked ? wt.wtName : wt.branch ?? wt.wtName;
+      const wtDetail = wt.linked && wt.branch && wt.branch !== wt.wtName ? wt.branch : null;
+      const statusEl = row.collapsed ? statusMark(t, wt.status) : null;
+      return h_flex()
+        .id(row.id)
+        .h(25)
+        .pl(14)
+        .pr(8)
+        .gap(5)
+        .flex_none()
+        .items_center()
+        .rounded(6)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_hover(onHover)
+        .on_click((_e, cx) => {
+          toggleCollapsedKey(row.collapseKey, this.localCollapsed);
+          cx.notify();
+        })
+        .on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          this.openMenu(row.menuTarget);
+        })
+        .child(icon(row.collapsed ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
+        .child(icon(wt.linked ? "branch" : "folder", 12).text_color(t.dim))
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12)
+            .text_color(t.muted)
+            .tooltip(wt.branch ? `${wt.toplevel} (${wt.branch})` : wt.toplevel)
+            .child(wtLabel)
+        )
+        .when(Boolean(wtDetail), (el) =>
+          el.child(
+            div()
+              .max_w(72)
+              .flex_none()
+              .truncate()
+              .text_size(10.5)
+              .text_color(t.dim)
+              .tooltip(wtDetail)
+              .child(wtDetail)
+          )
+        )
+        .when(Boolean(statusEl), (el) => el.child(statusEl))
+        .when(hovered && row.canAddTab, (el) => el.child(this.renderAddButton(t, row.id, row.addWorktree)));
+    }
+
+    if (row.kind === "section") {
+      return h_flex()
+        .id(row.id)
+        .h(26)
+        .mt(6)
+        .px(8)
+        .gap(6)
+        .flex_none()
+        .items_center()
+        .rounded(6)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => {
+          toggleCollapsedKey(row.collapseKey, this.localCollapsed);
+          cx.notify();
+        })
+        .child(icon(row.collapsed ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
+        .child(div().text_size(11).font_medium().text_color(t.dim).child(row.label))
+        .child(div().text_size(10.5).text_color(t.dim).child(String(row.count)));
+    }
+
+    if (row.kind === "helper") {
+      const h = row.helper;
+      const pl = (row.indent === 2 ? 32 : 24) + Math.min(h.depth, 2) * 8;
+      const statusEl = statusMark(t, h.status);
+      return h_flex()
+        .id(row.id)
+        .h(24)
+        .pl(pl)
+        .pr(8)
+        .gap(6)
+        .flex_none()
+        .items_center()
+        .rounded(6)
+        .cursor_pointer()
+        .when(row.focused, (el) => el.bg(t.selected))
+        .when(!row.focused, (el) => el.hover((s) => s.bg(t.hover)))
+        .on_click(() => run("terminal.peek", { terminal: h.address }))
+        .child(div().flex_none().text_size(11).text_color(t.dim).child("↳"))
+        .child(appIcon(h.program, 13, t, false))
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .truncate()
+            .text_size(12)
+            .text_color(row.focused ? t.foreground : t.muted)
+            .child(h.label)
+        )
+        .when(Boolean(statusEl), (el) => el.child(statusEl));
+    }
+
+    const pane = row.pane;
+    const pl = row.indent === 2 ? 22 : 14;
+    const statusEl = statusMark(t, pane.status);
+    const meta =
+      row.kind === "other-pane" && row.folder
+        ? row.probeKind === "missing"
+          ? "missing"
+          : row.probeKind === "unavailable"
+            ? "offline"
+            : row.probeKind === "pending"
+              ? "…"
+              : shortPath(row.folder.cwd, row.folder.machine, userHome)
+        : pane.isModPane && pane.mod
+          ? pane.mod
+          : null;
+
+    const tipParts = [pane.spaceName, pane.tabName, pane.cwd ? shortPath(pane.cwd, pane.machine, userHome) : null, pane.machine].filter(Boolean);
+
+    return h_flex()
+      .id(row.id)
+      .h(26)
+      .pl(pl)
+      .pr(8)
+      .gap(6)
+      .flex_none()
+      .items_center()
+      .rounded(6)
+      .cursor_pointer()
+      .when(row.focused, (el) => el.bg(t.selected))
+      .when(!row.focused, (el) => el.hover((s) => s.bg(t.hover)))
+      .tooltip(tipParts.join(" · "))
+      .on_click(() => run("pane.focus", { pane: pane.paneId }))
+      .when(Boolean(row.menuTarget), (el) =>
+        el.on_mouse_down("right", (_e, cx) => {
+          cx.stop_propagation();
+          this.openMenu(row.menuTarget);
+        })
+      )
+      .when(pane.isChildPane, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("↳")))
+      .child(appIcon(pane.program, 14, t, pane.isModPane))
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .text_size(12.5)
+          .text_color(row.focused ? t.foreground : pane.status === "idle" ? t.muted : t.foreground)
+          .child(pane.label)
+      )
+      .when(Boolean(meta), (el) =>
+        el.child(
+          div()
+            .max_w(86)
+            .flex_none()
+            .truncate()
+            .text_size(10.5)
+            .text_color(t.dim)
+            .child(meta)
+        )
+      )
+      .when(row.helpersCount > 0, (el) =>
+        el.child(
+          h_flex()
+            .id(`pt-hfold-${pane.paneId}`)
+            .gap(2)
+            .flex_none()
+            .items_center()
+            .text_size(11)
+            .text_color(row.helpersFolded ? t[row.helperStatus] ?? t.dim : t.dim)
+            .when(!row.helpersForced, (btn) =>
+              btn
+                .h(18)
+                .px(3)
+                .rounded(4)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .tooltip(row.helpersFolded ? "Show helpers" : "Hide helpers")
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => {
+                  cx.stop_propagation();
+                  if (pane.terminal) {
+                    toggleHelperFoldKey(pane.terminal, row.helpersFolded, this.localHelperFolds);
+                    cx.notify();
+                  }
+                })
+            )
+            .child(icon(row.helpersFolded ? "chevron-right" : "chevron-down", 10))
+            .when(row.helpersFolded, (btn) => btn.child(String(row.helpersCount)))
+        )
+      )
+      .when(Boolean(statusEl), (el) => el.child(statusEl));
+  }
+
+  renderTree(t, narrow) {
+    const sp = spaces();
+    const ps = panes();
+    const ts = terminals();
+    const as = agents();
+    const foc = focused();
+    const focusedPaneId = foc?.pane ?? ps.find((p) => p.focused)?.pane ?? null;
+    const focusedTerminal = foc?.terminal ?? foc?.agent ?? null;
+
+    const model = buildProjectModel({
+      spaces: sp,
+      panes: ps,
+      terminals: ts,
+      agents: as,
+      probes: this.probeManager?.entries ?? new Map(),
+    });
+
+    if (narrow) {
+      this.lastNarrow = true;
+      return this.renderRail(t, model, focusedPaneId);
+    }
+
+    const collapsed = readCollapsedSet(this.localCollapsed);
+    const helperFolds = readHelperFolds(this.localHelperFolds);
+    const helpersDefault = layoutOptions().helpers === "folded" ? "folded" : "show";
+    const rows = flattenTreeRows(model, {
+      focusedPaneId,
+      focusedTerminal,
+      collapsed,
+      helpersDefault,
+      helperFolds,
+    });
+
+    const focusedIdx = rows.findIndex((r) => r.focused);
+    const focusedId = focusedIdx >= 0 ? rows[focusedIdx].id : null;
+    if (
+      focusedIdx >= 0 &&
+      (focusedId !== this.revealedId || focusedIdx !== this.revealedIdx || this.lastNarrow !== false)
+    ) {
+      this.revealedId = focusedId;
+      this.revealedIdx = focusedIdx;
+      this.scroll?.scroll_to_item(focusedIdx);
+    }
+    this.lastNarrow = false;
+
+    const userHome = home();
+
+    return v_flex()
+      .id("pt-tree-root")
+      .size_full()
+      .min_h(0)
+      .text_size(12.5)
+      .on_size_change((size, cx) => {
+        const next = Math.round(size.width);
+        if (this.measuredWidth !== next) {
+          this.measuredWidth = next;
+          cx.notify();
+        }
+      })
+      .when(rows.length === 0, (el) =>
+        el.child(
+          div()
+            .px(14)
+            .pt(12)
+            .text_size(12)
+            .text_color(t.dim)
+            .child("Open a terminal to see projects and worktrees here.")
+        )
+      )
+      .when(rows.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .id("pt-tree-list")
+            .flex_1()
+            .min_h(0)
+            .px(4)
+            .pb(6)
+            .overflow_y_scrollbar()
+            .mode("hover")
+            .track_scroll(this.scroll)
+            .children(rows.map((row) => this.renderRow(t, row, userHome)))
+        )
+      );
+  }
+
+  render() {
+    const t = theme();
+    if (this.role === "menu" && this.menu) {
+      return this.menu.render(t);
+    }
+    const root = layout();
+    const sidebar = findNode(root, SIDEBAR.id);
+    const width = sidebar?.size?.px ?? this.measuredWidth ?? DEFAULT_SIDEBAR_WIDTH;
+    const narrow = !expanded(width);
+    if (this.role === "switcher") {
+      return this.renderSwitcher(t, narrow);
+    }
+    return this.renderTree(t, narrow);
+  }
+}

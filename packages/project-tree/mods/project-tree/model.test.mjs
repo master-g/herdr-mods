@@ -1,0 +1,385 @@
+// node --test model.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+import { probeKey } from "./probe.js";
+import {
+  buildProjectModel,
+  buildRailItems,
+  flattenTreeRows,
+  resolveNewTabTarget,
+  serializeProjectTarget,
+  serializeWorktreeTarget,
+} from "./model.js";
+import { ProjectMenu, buildMenuItems } from "./menu.js";
+
+function gitProbe(toplevel, commonDir, { repoName, wtName, linked = false, submodule = false } = {}) {
+  const repoRoot = commonDir.endsWith("/.git") ? commonDir.slice(0, -5) : commonDir;
+  return {
+    kind: "git",
+    toplevel,
+    commonDir,
+    repoRoot,
+    repoName: repoName ?? repoRoot.split("/").pop(),
+    wtName: wtName ?? toplevel.split("/").pop(),
+    linked,
+    submodule,
+  };
+}
+
+function makePane(overrides) {
+  return {
+    pane: "p1",
+    terminal: "t1",
+    tab: "tab1",
+    title: "zsh",
+    name: null,
+    cwd: "/repos/app",
+    branch: "main",
+    status: null,
+    app: null,
+    program: { key: "shell", name: "zsh", icon: null, tint: true, tile: null, color: null, shell: true, agent: false },
+    focused: false,
+    zoomed: false,
+    movable: false,
+    program_background: null,
+    ...overrides,
+  };
+}
+
+test("V2 adaptive collapse: single main checkout collapses, linked or multi-worktree expands", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [
+    makePane({ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/repos/solo", branch: "develop", focused: true }),
+    makePane({ pane: "p2", terminal: "t2", tab: "tab1", cwd: "/repos/multi", branch: "main" }),
+    makePane({ pane: "p3", terminal: "t3", tab: "tab1", cwd: "/wt/multi-feat", branch: "feat/ui" }),
+    makePane({ pane: "p4", terminal: "t4", tab: "tab1", cwd: "/wt/only-linked", branch: "fix/a" }),
+  ];
+  const probes = new Map([
+    [probeKey(null, "/repos/solo"), gitProbe("/repos/solo", "/repos/solo/.git", { linked: false })],
+    [probeKey(null, "/repos/multi"), gitProbe("/repos/multi", "/repos/multi/.git", { linked: false })],
+    [probeKey(null, "/wt/multi-feat"), gitProbe("/wt/multi-feat", "/repos/multi/.git", { linked: true, wtName: "multi-feat" })],
+    [probeKey(null, "/wt/only-linked"), gitProbe("/wt/only-linked", "/repos/only/.git", { linked: true, wtName: "only-linked" })],
+  ]);
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  const byName = new Map(model.projects.map((p) => [p.repoName, p]));
+
+  assert.equal(byName.get("solo").collapsedWorktree, true);
+  assert.equal(byName.get("multi").collapsedWorktree, false);
+  assert.equal(byName.get("multi").worktrees[0].linked, false);
+  assert.equal(byName.get("multi").worktrees[1].linked, true);
+  assert.equal(byName.get("only").collapsedWorktree, false);
+
+  const rows = flattenTreeRows(model, { focusedPaneId: "p1" });
+  const soloRow = rows.find((r) => r.kind === "project" && r.project.repoName === "solo");
+  assert.equal(soloRow.collapsedWorktree, true);
+  assert.equal(soloRow.branch, "develop");
+  assert.equal(soloRow.canAddTab, true);
+  const soloPaneRow = rows.find((r) => r.kind === "pane" && r.pane.paneId === "p1");
+  assert.equal(soloPaneRow.indent, 1);
+
+  const multiRow = rows.find((r) => r.kind === "project" && r.project.repoName === "multi");
+  assert.equal(multiRow.collapsedWorktree, false);
+  assert.equal(multiRow.canAddTab, false);
+  assert.equal(multiRow.menuTarget.kind, "project");
+  const multiPaneRow = rows.find((r) => r.kind === "pane" && r.pane.paneId === "p3");
+  assert.equal(multiPaneRow.indent, 2);
+});
+
+test("live PaneInfo.branch prioritizes focused pane, then first non-null, else null (never hardcoded main)", () => {
+  const spaces = [{ id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] }];
+  const probes = new Map([
+    [probeKey(null, "/repos/a"), gitProbe("/repos/a", "/repos/a/.git")],
+    [probeKey(null, "/repos/b"), gitProbe("/repos/b", "/repos/b/.git")],
+  ]);
+  const panes = [
+    makePane({ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/repos/a", branch: "old-branch", focused: false }),
+    makePane({ pane: "p2", terminal: "t2", tab: "tab1", cwd: "/repos/a", branch: "feature/live", focused: true }),
+    makePane({ pane: "p3", terminal: "t3", tab: "tab1", cwd: "/repos/b", branch: null, focused: false }),
+  ];
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  const repoA = model.projects.find((p) => p.repoName === "a");
+  const repoB = model.projects.find((p) => p.repoName === "b");
+  assert.equal(repoA.worktrees[0].branch, "feature/live");
+  assert.equal(repoB.worktrees[0].branch, null);
+});
+
+test("multi-worktree panes inside one tab (t157 + t15c) split accurately by pane cwd", () => {
+  const spaces = [{ id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab-shared", index: 1, name: "work", named: true }] }];
+  const panes = [
+    makePane({ pane: "p157", terminal: "t157", tab: "tab-shared", cwd: "/repos/herdr", branch: "main" }),
+    makePane({ pane: "p15c", terminal: "t15c", tab: "tab-shared", cwd: "/wt/herdr-spike", branch: "spike" }),
+    makePane({ pane: "pmod", terminal: null, mod: "file-editor", tab: "tab-shared", title: "README.md", cwd: null, branch: null }),
+  ];
+  const probes = new Map([
+    [probeKey(null, "/repos/herdr"), gitProbe("/repos/herdr", "/repos/herdr/.git", { linked: false })],
+    [probeKey(null, "/wt/herdr-spike"), gitProbe("/wt/herdr-spike", "/repos/herdr/.git", { linked: true, wtName: "herdr-spike" })],
+  ]);
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  assert.equal(model.projects.length, 1);
+  assert.equal(model.projects[0].worktrees.length, 2);
+  assert.deepEqual(
+    model.projects[0].worktrees.map((w) => [w.wtName, w.panes.map((p) => p.paneId)]),
+    [
+      ["herdr", ["p157"]],
+      ["herdr-spike", ["p15c"]],
+    ]
+  );
+  // Mod pane in an ambiguous multi-worktree tab goes to otherViews
+  assert.deepEqual(model.otherViews.map((p) => p.paneId), ["pmod"]);
+});
+
+test("unambiguous mod pane attaches to its tab worktree without exposing worktree menu", () => {
+  const spaces = [{ id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] }];
+  const panes = [
+    makePane({ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/repos/app", branch: "main" }),
+    makePane({ pane: "p2", terminal: null, mod: "git-diff", tab: "tab1", title: "Changes", cwd: null, branch: null }),
+  ];
+  const probes = new Map([[probeKey(null, "/repos/app"), gitProbe("/repos/app", "/repos/app/.git")]]);
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  assert.equal(model.otherViews.length, 0);
+  assert.deepEqual(model.projects[0].worktrees[0].panes.map((p) => [p.paneId, p.isModPane]), [
+    ["p1", false],
+    ["p2", true],
+  ]);
+
+  const rows = flattenTreeRows(model);
+  const termRow = rows.find((r) => r.pane?.paneId === "p1");
+  const modRow = rows.find((r) => r.pane?.paneId === "p2");
+  assert.ok(termRow.menuTarget);
+  assert.equal(modRow.menuTarget, null);
+});
+
+test("pane-less live helpers attach to parent pane, blocked forces open, pane-backed children appear once, unadopted hc terminals omitted", () => {
+  const spaces = [{ id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] }];
+  const panes = [
+    makePane({ pane: "p-root", terminal: "t-root", tab: "tab1", cwd: "/repos/app", branch: "main", status: "working" }),
+    makePane({ pane: "p-kid", terminal: "t-kid", tab: "tab1", cwd: "/repos/app", branch: "main", status: "idle" }),
+  ];
+  const terminals = [
+    { address: "t-root", state: "live", parent: null, name: "Lead" },
+    { address: "t-kid", state: "live", parent: "t-root", name: "Pane Child" },
+    { address: "t-h1", state: "live", parent: "t-root", name: "Worker 1", status: "working" },
+    { address: "t-h2", state: "live", parent: "t-h1", name: "Nested Worker", status: "blocked" },
+    { address: "t-dead", state: "exited", parent: "t-root", name: "Dead Helper", status: "idle" },
+    { address: "t-orphan", state: "live", parent: null, name: "Unadopted BG", status: "working" },
+  ];
+  const probes = new Map([[probeKey(null, "/repos/app"), gitProbe("/repos/app", "/repos/app/.git")]]);
+
+  const model = buildProjectModel({ spaces, panes, terminals, probes });
+  const wtPanes = model.projects[0].worktrees[0].panes;
+  assert.equal(wtPanes.length, 2);
+
+  const rootPane = wtPanes.find((p) => p.paneId === "p-root");
+  const kidPane = wtPanes.find((p) => p.paneId === "p-kid");
+  assert.equal(kidPane.isChildPane, true);
+  assert.deepEqual(
+    rootPane.helpers.map((h) => [h.address, h.status, h.depth]),
+    [
+      ["t-h1", "working", 0],
+      ["t-h2", "blocked", 1],
+    ]
+  );
+
+  // Even with helpersDefault="folded", blocked helper forces helpers open
+  const rows = flattenTreeRows(model, { helpersDefault: "folded" });
+  const helperRows = rows.filter((r) => r.kind === "helper");
+  assert.deepEqual(helperRows.map((r) => r.helper.address), ["t-h1", "t-h2"]);
+  const rootRow = rows.find((r) => r.pane?.paneId === "p-root");
+  assert.equal(rootRow.helpersForced, true);
+  assert.equal(rootRow.helpersFolded, false);
+
+  // Without blocked status, helpersDefault="folded" hides helpers
+  terminals[3].status = "working";
+  const model2 = buildProjectModel({ spaces, panes, terminals, probes });
+  const rowsFolded = flattenTreeRows(model2, { helpersDefault: "folded" });
+  assert.equal(rowsFolded.filter((r) => r.kind === "helper").length, 0);
+  const rowsShown = flattenTreeRows(model2, { helpersDefault: "show" });
+  assert.equal(rowsShown.filter((r) => r.kind === "helper").length, 2);
+});
+
+test("otherFolders preserves non-git, missing, unavailable, and pending probeKinds", () => {
+  const spaces = [{ id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] }];
+  const panes = [
+    makePane({ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/tmp/plain" }),
+    makePane({ pane: "p2", terminal: "t2", tab: "tab1", cwd: "/tmp/gone" }),
+    makePane({ pane: "p3", terminal: "t3", tab: "tab1", cwd: "/tmp/err" }),
+    makePane({ pane: "p4", terminal: "t4", tab: "tab1", cwd: "/tmp/wait" }),
+  ];
+  const probes = new Map([
+    [probeKey(null, "/tmp/plain"), { kind: "non-git" }],
+    [probeKey(null, "/tmp/gone"), { kind: "missing" }],
+    [probeKey(null, "/tmp/err"), { kind: "unavailable", error: "timeout" }],
+    [probeKey(null, "/tmp/wait"), { kind: "pending" }],
+  ]);
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  assert.equal(model.projects.length, 0);
+  assert.deepEqual(
+    model.otherFolders.map((f) => [f.cwd, f.probeKind]),
+    [
+      ["/tmp/err", "unavailable"],
+      ["/tmp/gone", "missing"],
+      ["/tmp/plain", "non-git"],
+      ["/tmp/wait", "pending"],
+    ]
+  );
+});
+
+test("resolveNewTabTarget handles direct, active preference, multi-space pick, and disabled", () => {
+  const wtSingle = {
+    toplevel: "/repos/app",
+    spaces: [{ id: "sp-remote", name: "remote", active: false, machine: "box" }],
+  };
+  assert.deepEqual(resolveNewTabTarget(wtSingle, "sp-local"), {
+    kind: "direct",
+    spaceId: "sp-remote",
+    spaceName: "remote",
+    folder: "/repos/app",
+  });
+
+  const wtMulti = {
+    toplevel: "/repos/app",
+    spaces: [
+      { id: "sp-a", name: "Alpha", active: false, machine: null },
+      { id: "sp-b", name: "Beta", active: false, machine: null },
+    ],
+  };
+  assert.deepEqual(resolveNewTabTarget(wtMulti, "sp-b"), {
+    kind: "direct",
+    spaceId: "sp-b",
+    spaceName: "Beta",
+    folder: "/repos/app",
+  });
+  assert.deepEqual(resolveNewTabTarget(wtMulti, "sp-other"), {
+    kind: "pick",
+    spaces: wtMulti.spaces,
+    folder: "/repos/app",
+  });
+  assert.equal(resolveNewTabTarget({ toplevel: "/repos/app", spaces: [] }, "sp-a").kind, "disabled");
+});
+
+test("buildRailItems builds project badges plus ~ and ◈ entries", () => {
+  const spaces = [{ id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "t1", index: 1, name: "1", named: false }, { id: "t2", index: 2, name: "2", named: false }] }];
+  const panes = [
+    makePane({ pane: "p1", terminal: "term1", tab: "t1", cwd: "/repos/herdr-mods", status: "working" }),
+    makePane({ pane: "p2", terminal: "term2", tab: "t1", cwd: "/Users/mg", status: "done" }),
+    makePane({ pane: "p3", terminal: null, mod: "git-diff", tab: "t2", cwd: null, branch: null }),
+  ];
+  const probes = new Map([
+    [probeKey(null, "/repos/herdr-mods"), gitProbe("/repos/herdr-mods", "/repos/herdr-mods/.git")],
+    [probeKey(null, "/Users/mg"), { kind: "non-git" }],
+  ]);
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  const rail = buildRailItems(model, "p1");
+  assert.deepEqual(
+    rail.map((r) => [r.kind, r.abbr, r.active, r.status, r.jumpPaneId]),
+    [
+      ["project", "HE", true, "working", "p1"],
+      ["other-folders", "~", false, "done", "p2"],
+      ["other-views", "◈", false, null, "p3"],
+    ]
+  );
+});
+
+test("menu.js P0-1 & P0-3 safety: multi-wt project only toggles collapse, Remove worktree disabled when panes exist, zero space.close emitted", () => {
+  const projTarget = serializeProjectTarget({ key: "k", repoName: "multi" }, false);
+  const projItems = buildMenuItems(projTarget);
+  assert.deepEqual(projItems.map((i) => i.id), ["toggle-collapse"]);
+  assert.equal(projItems[0].label, "Collapse");
+
+  const wtLinked = serializeWorktreeTarget({
+    key: "wt1",
+    toplevel: "/wt/feat",
+    machine: "box-1",
+    repoName: "app",
+    wtName: "feat",
+    branch: "feat",
+    linked: true,
+    submodule: false,
+    panes: [{ paneId: "p1" }],
+    spaces: [
+      { id: "sp-a", name: "Alpha", active: false, machine: "box-1" },
+      { id: "sp-b", name: "Beta", active: false, machine: "box-1" },
+    ],
+  });
+
+  const wtItems = buildMenuItems(wtLinked, { activeSpaceId: "sp-local" });
+  // Expands Space picker items for multi-space non-active worktree
+  assert.deepEqual(
+    wtItems.filter((i) => i.id.startsWith("new-tab")).map((i) => [i.label, i.action.command, i.action.args]),
+    [
+      ["New tab in Alpha", "tab.new", { space: "sp-a", folder: "/wt/feat" }],
+      ["New tab in Beta", "tab.new", { space: "sp-b", folder: "/wt/feat" }],
+    ]
+  );
+
+  // New/Open worktree use exact worktree dialog props with folder + machine (no space!)
+  const newWt = wtItems.find((i) => i.id === "new-worktree");
+  assert.deepEqual(newWt.action.spec, {
+    mod: "worktree",
+    kind: "dialog",
+    width: 440,
+    height: 260,
+    props: { action: "new", folder: "/wt/feat", machine: "box-1" },
+  });
+  const openWt = wtItems.find((i) => i.id === "open-worktree");
+  assert.deepEqual(openWt.action.spec, {
+    mod: "worktree",
+    kind: "dialog",
+    width: 560,
+    height: 480,
+    props: { action: "open", folder: "/wt/feat", machine: "box-1" },
+  });
+
+  // P0-1: Remove worktree is ALWAYS disabled when panes exist
+  const rmWt = wtItems.find((i) => i.id === "remove-worktree");
+  assert.equal(rmWt.disabled, true);
+  assert.equal(rmWt.sublabel, "Close panes in this worktree first");
+  assert.equal(rmWt.action, null);
+
+  // Submodule does NOT show Remove worktree
+  const wtSub = serializeWorktreeTarget({
+    key: "wt-sub",
+    toplevel: "/repos/app/sub",
+    machine: null,
+    repoName: "sub",
+    wtName: "sub",
+    branch: "main",
+    linked: false,
+    submodule: true,
+    panes: [{ paneId: "p1" }],
+    spaces: [{ id: "sp-a", name: "Alpha", active: true, machine: null }],
+  });
+  assert.equal(buildMenuItems(wtSub, { activeSpaceId: "sp-a" }).some((i) => i.id === "remove-worktree"), false);
+
+  // Execute every item via ProjectMenu and assert ZERO space.close commands are ever emitted
+  const ranCommands = [];
+  const openedOverlays = [];
+  const closedOverlays = [];
+  const menu = new ProjectMenu(
+    { target: wtLinked },
+    { focus_handle: () => ({ focus: () => {} }) },
+    {
+      spaces: () => [{ id: "sp-local", active: true }],
+      props: () => ({ overlay: "ov-1" }),
+      run: (cmd, args) => ranCommands.push({ cmd, args }),
+      openOverlay: (spec) => openedOverlays.push(spec),
+      closeOverlay: (id) => closedOverlays.push(id),
+      toggleCollapse: () => {},
+    }
+  );
+  for (const item of menu.items()) {
+    menu.execute(item);
+  }
+  assert.equal(ranCommands.some((c) => c.cmd === "space.close"), false);
+  assert.equal(openedOverlays.some((o) => o.props?.space !== undefined), false);
+  assert.equal(closedOverlays.length, 4); // 2 new-tab + new-worktree + open-worktree; remove-worktree disabled
+});

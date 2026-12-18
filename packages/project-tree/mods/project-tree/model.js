@@ -1,0 +1,717 @@
+import { probeKey } from "./probe.js";
+
+const STATUS_RANK = {
+  blocked: 4,
+  done: 3,
+  working: 2,
+  idle: 1,
+};
+
+export function urgency(status) {
+  return STATUS_RANK[status] ?? 0;
+}
+
+export function worstStatus(statuses) {
+  let best = null;
+  let bestRank = 0;
+  for (const status of statuses) {
+    const r = urgency(status);
+    if (r > bestRank) {
+      bestRank = r;
+      best = status;
+    }
+  }
+  return best;
+}
+
+function cleanTitle(s) {
+  return (s ?? "")
+    .replace(
+      /^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u,
+      ""
+    )
+    .trim();
+}
+
+export function paneLabel(pane, tabInfo) {
+  if (pane.name) return pane.name;
+  if (pane.terminal === null && pane.mod) {
+    return pane.title || pane.mod;
+  }
+  const program = pane.program?.name ?? null;
+  const live = cleanTitle(pane.title);
+  const looksLikePath = /^[~/]|^[A-Za-z]:\\/.test((pane.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
+  const telling =
+    Boolean(live) &&
+    live !== pane.terminal &&
+    live !== program &&
+    !looksLikePath &&
+    !live.includes("@") &&
+    live.toLowerCase() !== (pane.program?.key ?? "");
+
+  if (telling) return live;
+  if (tabInfo?.named && tabInfo.name) return tabInfo.name;
+  if (program) return program;
+  if (live) return live;
+  if (tabInfo?.name && !/^\d+$/.test(tabInfo.name)) return tabInfo.name;
+  return pane.mod || pane.terminal || pane.pane;
+}
+
+function getProbe(probes, machine, cwd) {
+  const key = probeKey(machine, cwd);
+  if (!probes) return { kind: "pending" };
+  if (typeof probes.get === "function") return probes.get(key) ?? { kind: "pending" };
+  return probes[key] ?? { kind: "pending" };
+}
+
+function normalizeHelperStatus(term, agentByAddress) {
+  const agent = agentByAddress.get(term.address);
+  if (agent?.status) return agent.status;
+  if (term.status === "error") return "blocked";
+  if (term.status === "done") return "idle";
+  return term.status ?? null;
+}
+
+function attachHelpers(panes, terminals, agentByAddress) {
+  const paneByTerminal = new Map();
+  for (const p of panes) {
+    if (p.terminal) paneByTerminal.set(p.terminal, p);
+  }
+
+  const liveByAddr = new Map();
+  const childrenByParent = new Map();
+  for (const t of terminals) {
+    if (!t || t.state !== "live" || !t.address) continue;
+    liveByAddr.set(t.address, t);
+    if (!t.parent || paneByTerminal.has(t.address)) continue;
+    if (!childrenByParent.has(t.parent)) childrenByParent.set(t.parent, []);
+    childrenByParent.get(t.parent).push(t);
+  }
+
+  const helpersByPaneTerminal = new Map();
+
+  const walk = (parentAddr, rootPaneTerm, depth, visited) => {
+    const kids = childrenByParent.get(parentAddr) ?? [];
+    for (const kid of kids) {
+      if (visited.has(kid.address)) continue;
+      visited.add(kid.address);
+      if (!helpersByPaneTerminal.has(rootPaneTerm)) helpersByPaneTerminal.set(rootPaneTerm, []);
+      helpersByPaneTerminal.get(rootPaneTerm).push({
+        address: kid.address,
+        parent: kid.parent,
+        label: kid.name || kid.template || kid.program?.name || kid.address,
+        program: kid.program ?? null,
+        status: normalizeHelperStatus(kid, agentByAddress),
+        depth,
+      });
+      walk(kid.address, rootPaneTerm, depth + 1, visited);
+    }
+  };
+
+  for (const termAddr of paneByTerminal.keys()) {
+    walk(termAddr, termAddr, 0, new Set([termAddr]));
+  }
+
+  return { helpersByPaneTerminal, liveByAddr };
+}
+
+function compareStrings(a, b) {
+  return (a ?? "").localeCompare(b ?? "", undefined, { sensitivity: "base" });
+}
+
+function compareMachine(a, b) {
+  if (a === b) return 0;
+  if (a === null) return -1;
+  if (b === null) return 1;
+  return compareStrings(a, b);
+}
+
+export function buildProjectModel({
+  spaces = [],
+  panes = [],
+  terminals = [],
+  agents = [],
+  probes = new Map(),
+} = {}) {
+  const spaceById = new Map();
+  const tabMap = new Map();
+  for (const s of spaces) {
+    spaceById.set(s.id, s);
+    for (const tab of s.tabs ?? []) {
+      tabMap.set(tab.id, {
+        spaceId: s.id,
+        spaceName: s.name ?? "",
+        machine: s.machine ?? null,
+        tabIndex: tab.index ?? 0,
+        tabName: tab.name ?? "",
+        tabNamed: Boolean(tab.named),
+        spaceActive: Boolean(s.active),
+      });
+    }
+  }
+
+  const agentByPane = new Map();
+  const agentByAddress = new Map();
+  for (const a of agents) {
+    if (a.pane) agentByPane.set(a.pane, a);
+    if (a.address) agentByAddress.set(a.address, a);
+  }
+
+  const termByAddress = new Map();
+  for (const t of terminals) {
+    if (t?.address) termByAddress.set(t.address, t);
+  }
+
+  const { helpersByPaneTerminal } = attachHelpers(panes, terminals, agentByAddress);
+
+  const paneItems = panes.map((p) => {
+    const tabInfo = tabMap.get(p.tab) ?? null;
+    const agent = agentByPane.get(p.pane) ?? (p.terminal ? agentByAddress.get(p.terminal) : null) ?? null;
+    const term = p.terminal ? termByAddress.get(p.terminal) ?? null : null;
+    const isModPane = p.terminal === null && Boolean(p.mod);
+    return {
+      paneId: p.pane,
+      terminal: p.terminal ?? null,
+      mod: p.mod ?? null,
+      isModPane,
+      tabId: p.tab,
+      spaceId: tabInfo?.spaceId ?? null,
+      spaceName: tabInfo?.spaceName ?? "",
+      machine: tabInfo?.machine ?? null,
+      tabIndex: tabInfo?.tabIndex ?? 0,
+      tabName: tabInfo?.tabName ?? "",
+      cwd: isModPane ? null : (p.cwd ?? null),
+      branch: isModPane ? null : (p.branch ?? null),
+      status: agent?.status ?? p.status ?? null,
+      pinned: Boolean(agent?.pinned),
+      program: p.program ?? agent?.program ?? null,
+      title: p.title ?? "",
+      name: p.name ?? null,
+      label: paneLabel(p, tabInfo),
+      focused: Boolean(p.focused),
+      zoomed: Boolean(p.zoomed),
+      parentTerminal: p.terminal ? (term?.parent ?? null) : null,
+      isChildPane: Boolean(p.terminal && term?.parent),
+      helpers: p.terminal ? (helpersByPaneTerminal.get(p.terminal) ?? []) : [],
+    };
+  });
+
+  const projectsByKey = new Map();
+  const worktreesByKey = new Map();
+  const otherFoldersByKey = new Map();
+  const otherViews = [];
+  const tabWorktrees = new Map();
+  const tabHasNonGit = new Set();
+
+  for (const item of paneItems) {
+    if (item.isModPane) continue;
+
+    if (!item.cwd) {
+      tabHasNonGit.add(item.tabId);
+      otherViews.push(item);
+      continue;
+    }
+
+    const entry = getProbe(probes, item.machine, item.cwd);
+    if (entry.kind === "git") {
+      const projKey = JSON.stringify([item.machine, entry.commonDir]);
+      let project = projectsByKey.get(projKey);
+      if (!project) {
+        project = {
+          key: projKey,
+          machine: item.machine,
+          commonDir: entry.commonDir,
+          repoRoot: entry.repoRoot,
+          repoName: entry.repoName,
+          submodule: Boolean(entry.submodule),
+          worktreesMap: new Map(),
+          worktrees: [],
+          panes: [],
+          collapsedWorktree: false,
+          status: null,
+        };
+        projectsByKey.set(projKey, project);
+      }
+
+      const wtKey = JSON.stringify([item.machine, entry.toplevel]);
+      let wt = project.worktreesMap.get(wtKey);
+      if (!wt) {
+        wt = {
+          key: wtKey,
+          projectKey: projKey,
+          machine: item.machine,
+          toplevel: entry.toplevel,
+          commonDir: entry.commonDir,
+          repoRoot: entry.repoRoot,
+          repoName: entry.repoName,
+          wtName: entry.wtName,
+          linked: Boolean(entry.linked),
+          submodule: Boolean(entry.submodule),
+          branch: null,
+          panes: [],
+          spaces: [],
+          status: null,
+        };
+        project.worktreesMap.set(wtKey, wt);
+        worktreesByKey.set(wtKey, wt);
+      }
+
+      wt.panes.push(item);
+      if (!tabWorktrees.has(item.tabId)) tabWorktrees.set(item.tabId, new Set());
+      tabWorktrees.get(item.tabId).add(wtKey);
+    } else {
+      tabHasNonGit.add(item.tabId);
+      const folderKey = JSON.stringify([item.machine, item.cwd]);
+      let folder = otherFoldersByKey.get(folderKey);
+      if (!folder) {
+        folder = {
+          key: folderKey,
+          machine: item.machine,
+          cwd: item.cwd,
+          probeKind: entry.kind,
+          error: entry.error ?? null,
+          panes: [],
+        };
+        otherFoldersByKey.set(folderKey, folder);
+      }
+      folder.panes.push(item);
+    }
+  }
+
+  for (const item of paneItems) {
+    if (!item.isModPane) continue;
+    const wtSet = tabWorktrees.get(item.tabId);
+    if (!tabHasNonGit.has(item.tabId) && wtSet && wtSet.size === 1) {
+      const [wtKey] = wtSet;
+      const wt = worktreesByKey.get(wtKey);
+      if (wt) {
+        wt.panes.push(item);
+        continue;
+      }
+    }
+    otherViews.push(item);
+  }
+
+  const projects = [];
+  let worktreeCount = 0;
+
+  for (const project of projectsByKey.values()) {
+    const wts = [...project.worktreesMap.values()];
+    for (const wt of wts) {
+      const terminalPanes = wt.panes.filter((p) => !p.isModPane);
+      const focusedWithBranch = terminalPanes.find((p) => p.focused && p.branch !== null);
+      const firstWithBranch = terminalPanes.find((p) => p.branch !== null);
+      wt.branch = focusedWithBranch?.branch ?? firstWithBranch?.branch ?? null;
+
+      const seenSpaces = new Set();
+      wt.spaces = [];
+      for (const p of terminalPanes) {
+        if (!p.spaceId || seenSpaces.has(p.spaceId)) continue;
+        const s = spaceById.get(p.spaceId);
+        if (!s) continue;
+        seenSpaces.add(p.spaceId);
+        wt.spaces.push({
+          id: s.id,
+          name: s.name ?? "",
+          active: Boolean(s.active),
+          machine: s.machine ?? null,
+        });
+      }
+
+      const statuses = [];
+      for (const p of wt.panes) {
+        if (p.status) statuses.push(p.status);
+        for (const h of p.helpers) {
+          if (h.status) statuses.push(h.status);
+        }
+      }
+      wt.status = worstStatus(statuses);
+    }
+
+    wts.sort((a, b) => {
+      if (a.linked !== b.linked) return a.linked ? 1 : -1;
+      return compareStrings(a.wtName, b.wtName) || compareStrings(a.toplevel, b.toplevel);
+    });
+
+    project.worktrees = wts;
+    delete project.worktreesMap;
+    project.panes = wts.flatMap((wt) => wt.panes);
+    project.collapsedWorktree = wts.length === 1 && !wts[0].linked;
+    project.status = worstStatus(wts.map((wt) => wt.status));
+    worktreeCount += wts.length;
+    projects.push(project);
+  }
+
+  projects.sort(
+    (a, b) =>
+      compareMachine(a.machine, b.machine) ||
+      compareStrings(a.repoName, b.repoName) ||
+      compareStrings(a.commonDir, b.commonDir)
+  );
+
+  const otherFolders = [...otherFoldersByKey.values()].sort(
+    (a, b) => compareMachine(a.machine, b.machine) || compareStrings(a.cwd, b.cwd)
+  );
+
+  return {
+    projects,
+    otherFolders,
+    otherViews,
+    stats: {
+      projectCount: projects.length,
+      worktreeCount,
+      paneCount: paneItems.length,
+      spaceCount: spaces.length,
+    },
+  };
+}
+
+export function resolveNewTabTarget(worktree, activeSpaceId = null) {
+  const candidates = (worktree?.spaces ?? []).filter((s) => s && typeof s.id === "string" && s.id.length > 0);
+  if (candidates.length === 0) {
+    return {
+      kind: "disabled",
+      reason: "No active space owns a terminal in this worktree",
+    };
+  }
+  const activeHit = activeSpaceId ? candidates.find((s) => s.id === activeSpaceId) : null;
+  if (activeHit) {
+    return {
+      kind: "direct",
+      spaceId: activeHit.id,
+      spaceName: activeHit.name ?? "",
+      folder: worktree.toplevel,
+    };
+  }
+  if (candidates.length === 1) {
+    return {
+      kind: "direct",
+      spaceId: candidates[0].id,
+      spaceName: candidates[0].name ?? "",
+      folder: worktree.toplevel,
+    };
+  }
+  return {
+    kind: "pick",
+    spaces: candidates,
+    folder: worktree.toplevel,
+  };
+}
+
+export function serializeWorktreeTarget(worktree, collapsed = false) {
+  return {
+    kind: "worktree",
+    key: worktree.key,
+    collapsed: Boolean(collapsed),
+    worktree: {
+      key: worktree.key,
+      toplevel: worktree.toplevel,
+      machine: worktree.machine ?? null,
+      repoName: worktree.repoName,
+      wtName: worktree.wtName,
+      branch: worktree.branch ?? null,
+      linked: Boolean(worktree.linked),
+      submodule: Boolean(worktree.submodule),
+      paneCount: worktree.panes.length,
+      spaces: worktree.spaces.map((s) => ({
+        id: s.id,
+        name: s.name ?? "",
+        active: Boolean(s.active),
+        machine: s.machine ?? null,
+      })),
+    },
+  };
+}
+
+export function serializeProjectTarget(project, collapsed = false) {
+  return {
+    kind: "project",
+    key: project.key,
+    repoName: project.repoName,
+    collapsed: Boolean(collapsed),
+  };
+}
+
+function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKind, focusedPaneId, focusedTerminal, helpersDefault, helperFolds }) {
+  const hasBlocked = pane.helpers.some((h) => h.status === "blocked");
+  const userChoice = pane.terminal ? helperFolds?.[pane.terminal] : undefined;
+  const helpersFolded = (userChoice ?? helpersDefault === "folded") && !hasBlocked;
+  const helperStatus = worstStatus(pane.helpers.map((h) => h.status));
+
+  rows.push({
+    id: folder ? `other:${pane.paneId}` : worktree ? `pane:${pane.paneId}` : `view:${pane.paneId}`,
+    kind: worktree ? "pane" : "other-pane",
+    indent,
+    pane,
+    worktree: worktree ?? null,
+    project: project ?? null,
+    folder: folder ?? null,
+    probeKind: probeKind ?? null,
+    focused: Boolean(focusedPaneId && pane.paneId === focusedPaneId),
+    canAddTab: false,
+    helpersCount: pane.helpers.length,
+    helpersFolded,
+    helpersForced: hasBlocked,
+    helperStatus,
+    menuTarget: !pane.isModPane && worktree ? serializeWorktreeTarget(worktree, false) : null,
+  });
+
+  if (pane.helpers.length > 0 && !helpersFolded) {
+    for (const helper of pane.helpers) {
+      rows.push({
+        id: `helper:${pane.paneId}:${helper.address}`,
+        kind: "helper",
+        indent,
+        helper,
+        parentPane: pane,
+        focused: Boolean(focusedTerminal && helper.address === focusedTerminal),
+        canAddTab: false,
+        menuTarget: null,
+      });
+    }
+  }
+}
+
+export function flattenTreeRows(
+  model,
+  {
+    focusedPaneId = null,
+    focusedTerminal = null,
+    collapsed = new Set(),
+    helpersDefault = "show",
+    helperFolds = {},
+  } = {}
+) {
+  const rows = [];
+  const collapsedSet = collapsed instanceof Set ? collapsed : new Set(collapsed ?? []);
+
+  for (const project of model.projects) {
+    const projCollapsed = collapsedSet.has(project.key);
+    if (project.collapsedWorktree) {
+      const wt = project.worktrees[0];
+      rows.push({
+        id: `proj:${project.key}`,
+        kind: "project",
+        indent: 0,
+        collapseKey: project.key,
+        project,
+        worktree: wt,
+        collapsedWorktree: true,
+        collapsed: projCollapsed,
+        branch: wt.branch,
+        focused: false,
+        canAddTab: wt.spaces.length > 0,
+        addWorktree: wt,
+        menuTarget: serializeWorktreeTarget(wt, projCollapsed),
+      });
+      if (!projCollapsed) {
+        for (const pane of wt.panes) {
+          appendPaneRows(rows, pane, {
+            indent: 1,
+            worktree: wt,
+            project,
+            folder: null,
+            probeKind: null,
+            focusedPaneId,
+            focusedTerminal,
+            helpersDefault,
+            helperFolds,
+          });
+        }
+      }
+    } else {
+      rows.push({
+        id: `proj:${project.key}`,
+        kind: "project",
+        indent: 0,
+        collapseKey: project.key,
+        project,
+        worktree: null,
+        collapsedWorktree: false,
+        collapsed: projCollapsed,
+        branch: null,
+        worktreeCount: project.worktrees.length,
+        focused: false,
+        canAddTab: false,
+        addWorktree: null,
+        menuTarget: serializeProjectTarget(project, projCollapsed),
+      });
+      if (!projCollapsed) {
+        for (const wt of project.worktrees) {
+          const wtCollapsed = collapsedSet.has(wt.key);
+          rows.push({
+            id: `wt:${wt.key}`,
+            kind: "worktree",
+            indent: 1,
+            collapseKey: wt.key,
+            project,
+            worktree: wt,
+            collapsed: wtCollapsed,
+            branch: wt.branch,
+            focused: false,
+            canAddTab: wt.spaces.length > 0,
+            addWorktree: wt,
+            menuTarget: serializeWorktreeTarget(wt, wtCollapsed),
+          });
+          if (!wtCollapsed) {
+            for (const pane of wt.panes) {
+              appendPaneRows(rows, pane, {
+                indent: 2,
+                worktree: wt,
+                project,
+                folder: null,
+                probeKind: null,
+                focusedPaneId,
+                focusedTerminal,
+                helpersDefault,
+                helperFolds,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (model.otherFolders.length > 0) {
+    const secKey = "__section:other-folders";
+    const secCollapsed = collapsedSet.has(secKey);
+    const total = model.otherFolders.reduce((sum, f) => sum + f.panes.length, 0);
+    rows.push({
+      id: "sec:other-folders",
+      kind: "section",
+      indent: 0,
+      collapseKey: secKey,
+      label: "Other folders",
+      count: total,
+      collapsed: secCollapsed,
+      focused: false,
+      canAddTab: false,
+      menuTarget: null,
+    });
+    if (!secCollapsed) {
+      for (const folder of model.otherFolders) {
+        for (const pane of folder.panes) {
+          appendPaneRows(rows, pane, {
+            indent: 1,
+            worktree: null,
+            project: null,
+            folder,
+            probeKind: folder.probeKind,
+            focusedPaneId,
+            focusedTerminal,
+            helpersDefault,
+            helperFolds,
+          });
+        }
+      }
+    }
+  }
+
+  if (model.otherViews.length > 0) {
+    const secKey = "__section:other-views";
+    const secCollapsed = collapsedSet.has(secKey);
+    rows.push({
+      id: "sec:other-views",
+      kind: "section",
+      indent: 0,
+      collapseKey: secKey,
+      label: "Other views",
+      count: model.otherViews.length,
+      collapsed: secCollapsed,
+      focused: false,
+      canAddTab: false,
+      menuTarget: null,
+    });
+    if (!secCollapsed) {
+      for (const pane of model.otherViews) {
+        appendPaneRows(rows, pane, {
+          indent: 1,
+          worktree: null,
+          project: null,
+          folder: null,
+          probeKind: null,
+          focusedPaneId,
+          focusedTerminal,
+          helpersDefault,
+          helperFolds,
+        });
+      }
+    }
+  }
+
+  return rows;
+}
+
+function projectAbbr(name) {
+  const ascii = (name ?? "").replace(/[^a-zA-Z0-9]/g, "");
+  if (ascii.length >= 2) return ascii.slice(0, 2).toUpperCase();
+  const chars = [...(name ?? "").trim()];
+  if (chars.length === 0) return "??";
+  return chars.slice(0, 2).join("").toUpperCase();
+}
+
+function pickJumpPane(panes, focusedPaneId) {
+  const active = panes.find((p) => p.paneId === focusedPaneId);
+  if (active) return active.paneId;
+  let best = panes[0] ?? null;
+  let bestRank = best ? urgency(best.status) : -1;
+  for (const p of panes) {
+    const r = urgency(p.status);
+    if (r > bestRank) {
+      bestRank = r;
+      best = p;
+    }
+  }
+  return best?.paneId ?? null;
+}
+
+export function buildRailItems(model, focusedPaneId = null) {
+  const items = [];
+
+  for (const project of model.projects) {
+    const active = project.panes.some((p) => p.paneId === focusedPaneId);
+    const machineTag = project.machine ? ` (${project.machine})` : "";
+    const wtCount = project.worktrees.length;
+    const paneCount = project.panes.length;
+    items.push({
+      id: `rail:${project.key}`,
+      kind: "project",
+      abbr: projectAbbr(project.repoName),
+      status: project.status,
+      paneCount,
+      active,
+      jumpPaneId: pickJumpPane(project.panes, focusedPaneId),
+      tooltip: `${project.repoName}${machineTag} · ${wtCount} wt · ${paneCount} ${paneCount === 1 ? "pane" : "panes"}`,
+    });
+  }
+
+  if (model.otherFolders.length > 0) {
+    const panes = model.otherFolders.flatMap((f) => f.panes);
+    items.push({
+      id: "rail:other-folders",
+      kind: "other-folders",
+      abbr: "~",
+      status: worstStatus(panes.map((p) => p.status)),
+      paneCount: panes.length,
+      active: panes.some((p) => p.paneId === focusedPaneId),
+      jumpPaneId: pickJumpPane(panes, focusedPaneId),
+      tooltip: `Other folders (${panes.length})`,
+    });
+  }
+
+  if (model.otherViews.length > 0) {
+    items.push({
+      id: "rail:other-views",
+      kind: "other-views",
+      abbr: "◈",
+      status: worstStatus(model.otherViews.map((p) => p.status)),
+      paneCount: model.otherViews.length,
+      active: model.otherViews.some((p) => p.paneId === focusedPaneId),
+      jumpPaneId: pickJumpPane(model.otherViews, focusedPaneId),
+      tooltip: `Other views (${model.otherViews.length})`,
+    });
+  }
+
+  return items;
+}
