@@ -41,7 +41,9 @@ Only the key is guarded: the tab bar's ×, menus and the picker close without as
 toggles a centered `btop` dialog overlay. Pressing the hotkey again, pressing `q` or `Esc`, clicking outside, or clicking
 `✕` closes the dialog and terminates the `btop` terminal cleanly.
 
-**`layouts/personal.json`**: Herdr's `main` layout (0.1.21) with Agent Usage's widget at the top of the sidebar (plus `usage_widget` and `pane_veil` Look options), `pane-menu` terminal right-click menu, `editor-links` link handler, Git Panel in Changes, and Project Search in the right panel stack.
+**`project-tree`**: Adds a `Spaces` / `Projects` sidebar mode switcher (`layout.select` on the `sidebar-mode` stack) and an adaptive `Project -> Worktree -> Pane` tree grouped by live `PaneInfo.cwd` (single-main repos collapse to one header row; multi-worktree and linked-worktree repos expand the worktree level; bare shells stay under their worktree and non-git folders sit under `Other folders`). Clicking `+` opens a new tab in that worktree (`tab.new { space, folder }`); right-click opens a popup for `New tab here`, `New worktree…`, and `Open worktree…`, with `Remove worktree…` disabled whenever panes are still open in that worktree. Supports 76px/44px rail fold with a bottom `»` expand control.
+
+**`layouts/personal.json`**: Herdr's `main` layout (0.1.21) with Agent Usage's widget at the top of the sidebar (plus `usage_widget` and `pane_veil` Look options), the `project-tree` `Spaces` / `Projects` sidebar switcher stack, `pane-menu` terminal right-click menu, `editor-links` link handler, Git Panel in Changes, and Project Search in the right panel stack.
 
 ## Install
 
@@ -61,8 +63,8 @@ Needs Herdr App, git and Node 18+. Moshi's `moshi` CLI (moshi-hook) is optional:
 
 - Herdr doesn't notice edits made through a linked folder. To load them, move the link out of `mods/` for a few seconds
   and back: `mv ~/.config/herdr-app/mods/agent-usage /tmp/ && sleep 3 && mv /tmp/agent-usage ~/.config/herdr-app/mods/`.
-- Tests: `cd packages/agent-usage/mods/agent-usage && node --test *.test.mjs`. Check a mod with
-  `herdr-app check ~/.config/herdr-app/mods/agent-usage`.
+- Tests: `cd packages/agent-usage/mods/agent-usage && node --test *.test.mjs`, `cd packages/close-guard/mods/close-guard && node --test *.test.mjs`, `cd packages/project-tree/mods/project-tree && node --test *.test.mjs`. Check a mod with
+  `herdr-app check ~/.config/herdr-app/mods/<name>`.
 - Taking a newer upstream: diff upstream's `packages/agent-usage` from a611f0b to the new commit and carry it over. Our
   changes are the Moshi section of `collect.mjs`, `otherWindows` and `widgetRows` in `limits.js`, `askMoshi` and
   `hidden` in `glance.js`, `reading()` and `hiddenLine()` in `main.js`, and `others` in `reduce.js`'s `prepare`; for

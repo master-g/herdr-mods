@@ -315,40 +315,70 @@
           }
         },
         {
-          "id": "sidebar-lists",
-          "type": "column",
-          "divider": {
-            "width": 1,
-            "color": "border",
-            "hover": "accent",
-            "active": "accent"
+          "id": "sidebar-switcher",
+          "type": "block",
+          "size": {
+            "px": 28
           },
+          "content": {
+            "mod": "project-tree",
+            "props": {
+              "role": "switcher"
+            }
+          }
+        },
+        {
+          "id": "sidebar-mode",
+          "type": "stack",
+          "active": "sidebar-lists",
           "children": [
             {
-              "id": "spaces",
-              "type": "block",
-              "size": {
-                "weight": 1
+              "id": "sidebar-lists",
+              "type": "column",
+              "divider": {
+                "width": 1,
+                "color": "border",
+                "hover": "accent",
+                "active": "accent"
               },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "spaces"
+              "children": [
+                {
+                  "id": "spaces",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "spaces"
+                    }
+                  }
+                },
+                {
+                  "id": "agents",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "agents"
+                    }
+                  }
                 }
-              }
+              ]
             },
             {
-              "id": "agents",
+              "id": "project-tree",
               "type": "block",
-              "size": {
-                "weight": 1
-              },
-              "min": 90,
               "content": {
-                "mod": "sheet-side",
+                "mod": "project-tree",
                 "props": {
-                  "part": "agents"
+                  "role": "tree"
                 }
               }
             }
