@@ -1,5 +1,6 @@
 {
   "id": "root",
+  "title": "Personal",
   "cloned_from": {
     "name": "main",
     "version": "0.1.21"
@@ -205,6 +206,59 @@
           "label": "Folded"
         }
       ]
+    },
+    "usage_widget": {
+      "kind": "switch",
+      "label": "Usage sidebar widget",
+      "description": "Show Agent Usage in the sidebar. Cmd+Shift+U still opens the full dialog.",
+      "default": true,
+      "set": {
+        "off": {
+          "agent-usage": {
+            "hidden": true
+          }
+        }
+      }
+    },
+    "pane_veil": {
+      "kind": "choice",
+      "label": "Inactive pane veil",
+      "description": "How much unfocused split panes dim.",
+      "default": "0.15",
+      "choices": [
+        {
+          "value": "0.15",
+          "label": "Subtle (0.15)"
+        },
+        {
+          "value": "0.3",
+          "label": "Medium (0.30)"
+        },
+        {
+          "value": "0.45",
+          "label": "Strong (0.45)"
+        }
+      ],
+      "set": {
+        "0.3": {
+          "main": {
+            "content": {
+              "pane": {
+                "veil": 0.3
+              }
+            }
+          }
+        },
+        "0.45": {
+          "main": {
+            "content": {
+              "pane": {
+                "veil": 0.45
+              }
+            }
+          }
+        }
+      }
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
@@ -217,6 +271,10 @@
   "terminal_padding": [
     6,
     18
+  ],
+  "terminal_menu": "pane-menu",
+  "link_handlers": [
+    "editor-links"
   ],
   "children": [
     {
@@ -416,6 +474,19 @@
                           "content": {
                             "mod": "git-panel"
                           }
+                        },
+                        {
+                          "id": "search",
+                          "type": "block",
+                          "content": {
+                            "mod": "project-search",
+                            "props": {
+                              "back": {
+                                "stack": "panel-body",
+                                "child": "files"
+                              }
+                            }
+                          }
                         }
                       ]
                     }
@@ -428,7 +499,9 @@
               ],
               "divider": {
                 "width": 1,
-                "color": "border"
+                "color": "border",
+                "hover": "accent",
+                "active": "accent"
               }
             },
             {
@@ -448,6 +521,24 @@
             "px": 8
           },
           "children": []
+        },
+        {
+          "id": "search-keys",
+          "type": "block",
+          "content": {
+            "mod": "project-search",
+            "props": {
+              "keys": true,
+              "show": {
+                "stack": "panel-body",
+                "child": "search",
+                "panel": "panel"
+              }
+            }
+          },
+          "size": {
+            "px": 0
+          }
         }
       ]
     }
