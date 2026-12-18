@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "btop",
+  "overlay": { "kind": "popup", "width": 1, "height": 1, "frame": "none" },
+  "palette": [
+    {
+      "title": "System Vitals (btop)",
+      "command": "mod.open",
+      "args": { "name": "btop-popup" },
+      "group": "System",
+      "words": "btop vitals cpu memory ram swap disk top monitor"
+    }
+  ]
+}

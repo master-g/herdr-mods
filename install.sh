@@ -1,7 +1,7 @@
 #!/bin/sh
 # Links this repository's mods and layouts into Herdr App, and fetches the pinned upstream mods
-# (herdr-powertools packages and herdr-health-watch). Run it again after a pull: it only changes
-# links. Each mod is linked as one folder: Herdr refuses a mod whose files link out one by one.
+# (herdr-powertools packages). Run it again after a pull: it only changes links. Each mod is
+# linked as one folder: Herdr refuses a mod whose files link out one by one.
 #
 #   HERDR_APP_HOME     Herdr App's folder (default ~/.config/herdr-app)
 #   HERDR_MODS_VENDOR  where upstream repositories are cloned (default ~/.local/share/herdr-mods)
@@ -15,9 +15,6 @@ POWERTOOLS_URL=https://github.com/stefanoginella/herdr-powertools.git
 POWERTOOLS_REV=5b698f57a68e86d279f06847f166fff4ce347603
 POWERTOOLS_PACKAGES="git-panel git-diff go-to quick-actions pane-menu go-to-file file-editor project-search"
 
-HEALTH_WATCH_URL=https://github.com/ananjaemin/herdr-health-watch.git
-HEALTH_WATCH_REV=de41f5a1db48e46af0ae300b1b4cb5488758c601
-
 fetch_repo() {
   dir=$1 url=$2 rev=$3
   if [ ! -d "$dir/.git" ]; then
@@ -29,9 +26,7 @@ fetch_repo() {
 }
 
 pt=$VENDOR/herdr-powertools
-hw=$VENDOR/herdr-health-watch
 fetch_repo "$pt" "$POWERTOOLS_URL" "$POWERTOOLS_REV"
-fetch_repo "$hw" "$HEALTH_WATCH_URL" "$HEALTH_WATCH_REV"
 
 # What goes where, one "target<TAB>link" a line.
 plan=$(
@@ -47,7 +42,6 @@ plan=$(
       printf '%s\t%s\n' "$d" "$APP/mods/${d##*/}"
     done
   done
-  printf '%s\t%s\n' "$hw/mods/health-watch" "$APP/mods/health-watch"
   for f in "$HERE"/layouts/*.json; do
     [ -f "$f" ] || continue
     printf '%s\t%s\n' "$f" "$APP/layouts/${f##*/}"

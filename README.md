@@ -37,6 +37,10 @@ has an agent (in any status: an idle one may still have work or background tasks
 than the shell, or a shell with background jobs (its child processes). Then Herdr's confirm dialog lists what's running.
 Only the key is guarded: the tab bar's ×, menus and the picker close without asking.
 
+**`btop-popup`**: Cmd+Alt+V (`"cmd-alt-v": "mod.open:btop-popup"` in `keys.json`) or Command Palette (`System Vitals (btop)`)
+toggles a centered `btop` dialog overlay. Pressing the hotkey again, clicking outside, clicking `✕`, or pressing `q`
+inside `btop` closes the dialog and terminates the `btop` terminal cleanly.
+
 **`layouts/personal.json`**: Herdr's `main` layout (0.1.21) with Agent Usage's widget at the top of the sidebar (plus `usage_widget` and `pane_veil` Look options), `pane-menu` terminal right-click menu, `editor-links` link handler, Git Panel in Changes, and Project Search in the right panel stack.
 
 ## Install
@@ -47,7 +51,7 @@ git clone https://github.com/master-g/herdr-mods.git ~/github/herdr-mods
 herdr-app do layout.switch '{"name":"personal"}'
 ```
 
-`install.sh` links each mod folder into `~/.config/herdr-app/mods/` and each layout into `layouts/`. It also clones pinned commits of `herdr-powertools` (`git-panel`, `git-diff`, `go-to`, `quick-actions`, `pane-menu`, `go-to-file`, `file-editor`, `editor-links`, `project-search`) and `herdr-health-watch` (`health-watch`) into `~/.local/share/herdr-mods/` and links them. It replaces only links, never a real file or folder, and changes nothing if one is in the way. Run it again after a pull.
+`install.sh` links each mod folder into `~/.config/herdr-app/mods/` and each layout into `layouts/`. It also clones a pinned commit of `herdr-powertools` (`git-panel`, `git-diff`, `go-to`, `quick-actions`, `pane-menu`, `go-to-file`, `file-editor`, `editor-links`, `project-search`) into `~/.local/share/herdr-mods/` and links them. It replaces only links, never a real file or folder, and changes nothing if one is in the way. Run it again after a pull.
 
 Needs Herdr App, git and Node 18+. Moshi's `moshi` CLI (moshi-hook) is optional: without it Agent Usage shows Claude
 (from a statusline file) and Codex, as upstream does. `MOSHI_BIN` names a `moshi` outside `/opt/homebrew/bin`,
