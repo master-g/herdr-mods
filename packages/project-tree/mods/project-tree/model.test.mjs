@@ -522,3 +522,62 @@ test("P1-6 & P2 regressions: collapsed ancestor reveals blocked helper and focus
   const rowsFocused = flattenTreeRows(modelUnblocked, { focusedPaneId: "p-agy", collapsed });
   assert.equal(rowsFocused.some((r) => r.kind === "pane" && r.pane.paneId === "p-agy"), true);
 });
+
+test("pane and worktree menus expose Agent Handoff and Quick Launch entries safely", () => {
+  const localPaneTarget = {
+    kind: "pane",
+    pane: {
+      paneId: "p1",
+      terminal: "t1",
+      cwd: "/repos/app",
+      branch: "main",
+      program: { name: "Claude Code" },
+      label: "Claude Code",
+      spaceId: "sp1",
+      machine: null,
+      isModPane: false,
+    },
+    worktree: {
+      key: "local::/repos/app",
+      repoName: "app",
+      wtName: "main",
+      toplevel: "/repos/app",
+      branch: "main",
+      machine: null,
+      linked: false,
+      submodule: false,
+      spaces: [{ id: "sp1", name: "personal", machine: null }],
+    },
+  };
+
+  const liveSpaces = [{ id: "sp1", name: "personal", machine: null, active: true }];
+  const items = buildMenuItems(localPaneTarget, { activeSpaceId: "sp1", liveSpaces });
+
+  const handoff = items.find((i) => i.id === "handoff-pane");
+  assert.ok(handoff);
+  assert.equal(handoff.disabled, false);
+  assert.equal(handoff.action.type, "overlay");
+  assert.equal(handoff.action.spec.mod, "agent-handoff");
+  assert.equal(handoff.action.spec.props.mode, "handoff");
+  assert.equal(handoff.action.spec.props.target.paneId, "p1");
+
+  const launch = items.find((i) => i.id === "launch-agent-here");
+  assert.ok(launch);
+  assert.equal(launch.disabled, false);
+  assert.equal(launch.action.spec.props.mode, "launch");
+
+  const openPanel = items.find((i) => i.id === "open-handoff-panel");
+  assert.ok(openPanel);
+  assert.equal(openPanel.action.type, "run-many");
+  assert.equal(openPanel.action.commands[0].args.child, "handoff");
+
+  // Remote panes disable local-only handoff and launch cleanly
+  const remotePaneTarget = {
+    kind: "pane",
+    pane: { ...localPaneTarget.pane, machine: "devbox" },
+    worktree: null,
+  };
+  const remoteItems = buildMenuItems(remotePaneTarget, { activeSpaceId: "sp1", liveSpaces });
+  assert.equal(remoteItems.find((i) => i.id === "handoff-pane").disabled, true);
+  assert.equal(remoteItems.find((i) => i.id === "launch-agent-here").disabled, true);
+});

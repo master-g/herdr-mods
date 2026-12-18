@@ -517,6 +517,20 @@
                               }
                             }
                           }
+                        },
+                        {
+                          "id": "handoff",
+                          "type": "block",
+                          "content": {
+                            "mod": "agent-handoff",
+                            "props": {
+                              "role": "panel",
+                              "back": {
+                                "stack": "panel-body",
+                                "child": "files"
+                              }
+                            }
+                          }
                         }
                       ]
                     }

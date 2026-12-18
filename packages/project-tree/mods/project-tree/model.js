@@ -462,6 +462,28 @@ export function serializeProjectTarget(project, collapsed = false) {
   };
 }
 
+export function serializePaneTarget(pane, worktree = null) {
+  return {
+    kind: "pane",
+    pane: {
+      paneId: pane.paneId,
+      terminal: pane.terminal ?? null,
+      cwd: pane.cwd ?? null,
+      branch: pane.branch ?? null,
+      program: pane.program ?? null,
+      app: pane.app ?? null,
+      title: pane.title ?? null,
+      label: pane.label ?? null,
+      spaceId: pane.spaceId ?? null,
+      spaceName: pane.spaceName ?? null,
+      tabName: pane.tabName ?? null,
+      machine: pane.machine ?? null,
+      isModPane: Boolean(pane.isModPane),
+    },
+    worktree: worktree ? serializeWorktreeTarget(worktree, false).worktree : null,
+  };
+}
+
 function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKind, focusedPaneId, focusedTerminal, helpersDefault, helperFolds }) {
   const hasBlocked = pane.helpers.some((h) => h.status === "blocked");
   const userChoice = pane.terminal ? helperFolds?.[pane.terminal] : undefined;
@@ -483,7 +505,7 @@ function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKi
     helpersFolded,
     helpersForced: hasBlocked,
     helperStatus,
-    menuTarget: !pane.isModPane && worktree ? serializeWorktreeTarget(worktree, false) : null,
+    menuTarget: !pane.isModPane ? serializePaneTarget(pane, worktree) : null,
   });
 
   if (pane.helpers.length > 0 && !helpersFolded) {

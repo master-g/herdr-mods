@@ -5,80 +5,20 @@ function isMachineReady(machine, liveMachines) {
   return liveMachines.some((m) => (m.name ?? null) === machine && m.layout === "ready");
 }
 
-export function buildMenuItems(
-  target,
-  { activeSpaceId = null, liveSpaces = null, liveMachines = null } = {}
-) {
-  if (!target) return [];
+function openHandoffPanelAction() {
+  return {
+    type: "run-many",
+    commands: [
+      { command: "layout.select", args: { stack: "panel-body", child: "handoff" } },
+      { command: "layout.show", args: { id: "panel" } },
+    ],
+  };
+}
 
-  if (target.kind === "project") {
-    return [
-      {
-        id: "toggle-collapse",
-        label: target.collapsed ? "Expand" : "Collapse",
-        icon: target.collapsed ? "chevron-down" : "chevron-right",
-        disabled: false,
-        separated: false,
-        sublabel: null,
-        tooltip: null,
-        action: { type: "toggle-collapse", key: target.key },
-      },
-    ];
-  }
-
-  if (target.kind === "pick-space") {
-    const liveSpaceMap = liveSpaces ? new Map(liveSpaces.map((s) => [s.id, s])) : null;
-    const validSpaces = (target.spaces ?? []).filter((s) => {
-      if (!s || typeof s.id !== "string" || !s.id) return false;
-      if (liveSpaceMap) {
-        const live = liveSpaceMap.get(s.id);
-        if (!live) return false;
-        if (!isMachineReady(live.machine ?? null, liveMachines)) return false;
-      }
-      return true;
-    });
-
-    if (validSpaces.length === 0) {
-      return [
-        {
-          id: "new-tab-disabled",
-          label: "New tab here",
-          icon: "plus",
-          disabled: true,
-          separated: false,
-          sublabel: "Target space is no longer available",
-          tooltip: "Target space is no longer available",
-          action: null,
-        },
-      ];
-    }
-
-    return validSpaces.map((s) => {
-      const live = liveSpaceMap?.get(s.id);
-      const name = live?.name ?? s.name ?? s.id;
-      const machine = live?.machine ?? s.machine ?? null;
-      return {
-        id: `new-tab-${s.id}`,
-        label: `New tab in ${name}`,
-        icon: "plus",
-        disabled: false,
-        separated: false,
-        sublabel: machine,
-        tooltip: null,
-        action: {
-          type: "run",
-          command: "tab.new",
-          args: { space: s.id, folder: target.folder },
-        },
-      };
-    });
-  }
-
-  if (target.kind !== "worktree" || !target.worktree) return [];
-
-  const wt = target.worktree;
+function buildWorktreeMenuItems(wt, { activeSpaceId, liveSpaces, liveMachines }) {
   const items = [];
   const machineReady = isMachineReady(wt.machine ?? null, liveMachines);
+  const isRemote = Boolean(wt.machine);
 
   const tabTarget = resolveNewTabTarget(wt, activeSpaceId, { liveSpaces, liveMachines });
   if (tabTarget.kind === "direct") {
@@ -125,6 +65,42 @@ export function buildMenuItems(
       action: null,
     });
   }
+
+  const launchSpaceId = tabTarget.kind === "direct" ? tabTarget.spaceId : activeSpaceId;
+  const canLaunchLocal = !isRemote && Boolean(wt.toplevel);
+  items.push({
+    id: "launch-agent",
+    label: "Launch agent…",
+    sublabel: isRemote ? `Remote (${wt.machine}) not supported` : "Claude, Codex, Agy or Shell",
+    tooltip: isRemote
+      ? `Quick launch only supports local folders (${wt.machine})`
+      : "Choose an agent preset and open beside or in a new tab",
+    icon: "terminal",
+    disabled: !canLaunchLocal,
+    separated: false,
+    action: canLaunchLocal
+      ? {
+          type: "overlay",
+          spec: {
+            mod: "agent-handoff",
+            kind: "dialog",
+            width: 580,
+            height: 440,
+            props: {
+              role: "dialog",
+              mode: "launch",
+              target: {
+                cwd: wt.toplevel,
+                branch: wt.branch ?? null,
+                spaceId: launchSpaceId ?? null,
+                label: wt.wtName ?? wt.repoName ?? null,
+                machine: null,
+              },
+            },
+          },
+        }
+      : null,
+  });
 
   items.push({
     id: "new-worktree",
@@ -196,6 +172,195 @@ export function buildMenuItems(
   return items;
 }
 
+export function buildMenuItems(
+  target,
+  { activeSpaceId = null, liveSpaces = null, liveMachines = null } = {}
+) {
+  if (!target) return [];
+
+  if (target.kind === "project") {
+    return [
+      {
+        id: "toggle-collapse",
+        label: target.collapsed ? "Expand" : "Collapse",
+        icon: target.collapsed ? "chevron-down" : "chevron-right",
+        disabled: false,
+        separated: false,
+        sublabel: null,
+        tooltip: null,
+        action: { type: "toggle-collapse", key: target.key },
+      },
+    ];
+  }
+
+  if (target.kind === "pane" && target.pane) {
+    const pane = target.pane;
+    const isRemote = Boolean(pane.machine);
+    const hasLocalCwd = !isRemote && Boolean(pane.cwd);
+    const canHandoff = hasLocalCwd && Boolean(pane.terminal) && !pane.isModPane;
+    const handoffReason = isRemote
+      ? `Remote (${pane.machine}) handoff not supported`
+      : !pane.cwd
+        ? "No local folder for this pane"
+        : !pane.terminal || pane.isModPane
+          ? "Only terminal panes can be handed off"
+          : null;
+
+    const items = [
+      {
+        id: "handoff-pane",
+        label: "Handoff to…",
+        sublabel: handoffReason ?? "Read-only brief to another CLI",
+        tooltip: handoffReason ?? "Extract read-only session context and launch another CLI",
+        icon: "git-compare",
+        disabled: !canHandoff,
+        separated: false,
+        action: canHandoff
+          ? {
+              type: "overlay",
+              spec: {
+                mod: "agent-handoff",
+                kind: "dialog",
+                width: 580,
+                height: 640,
+                props: {
+                  role: "dialog",
+                  mode: "handoff",
+                  target: {
+                    paneId: pane.paneId,
+                    terminal: pane.terminal,
+                    cwd: pane.cwd,
+                    branch: pane.branch ?? null,
+                    program: pane.program ?? null,
+                    app: pane.app ?? null,
+                    title: pane.title ?? null,
+                    label: pane.label ?? null,
+                    spaceId: pane.spaceId ?? activeSpaceId ?? null,
+                    machine: null,
+                  },
+                },
+              },
+            }
+          : null,
+      },
+      {
+        id: "launch-agent-here",
+        label: "Launch agent here…",
+        sublabel: isRemote ? `Remote (${pane.machine}) not supported` : "Split right or new tab",
+        tooltip: isRemote
+          ? `Quick launch only supports local folders (${pane.machine})`
+          : "Launch Claude, Codex, Antigravity, or Shell in this folder",
+        icon: "terminal",
+        disabled: !hasLocalCwd,
+        separated: false,
+        action: hasLocalCwd
+          ? {
+              type: "overlay",
+              spec: {
+                mod: "agent-handoff",
+                kind: "dialog",
+                width: 580,
+                height: 440,
+                props: {
+                  role: "dialog",
+                  mode: "launch",
+                  target: {
+                    paneId: pane.paneId,
+                    terminal: pane.terminal,
+                    cwd: pane.cwd,
+                    branch: pane.branch ?? null,
+                    spaceId: pane.spaceId ?? activeSpaceId ?? null,
+                    label: pane.label ?? null,
+                    machine: null,
+                  },
+                },
+              },
+            }
+          : null,
+      },
+      {
+        id: "open-handoff-panel",
+        label: "Open Handoff panel",
+        sublabel: null,
+        tooltip: "Show the Agent Handoff panel on the right",
+        icon: "panel-right",
+        disabled: false,
+        separated: false,
+        action: openHandoffPanelAction(),
+      },
+    ];
+
+    if (target.worktree) {
+      const wtItems = buildWorktreeMenuItems(target.worktree, {
+        activeSpaceId,
+        liveSpaces,
+        liveMachines,
+      }).filter((it) => it.id !== "launch-agent");
+      if (wtItems.length > 0) {
+        wtItems[0] = { ...wtItems[0], separated: true };
+        items.push(...wtItems);
+      }
+    }
+    return items;
+  }
+
+  if (target.kind === "pick-space") {
+    const liveSpaceMap = liveSpaces ? new Map(liveSpaces.map((s) => [s.id, s])) : null;
+    const validSpaces = (target.spaces ?? []).filter((s) => {
+      if (!s || typeof s.id !== "string" || !s.id) return false;
+      if (liveSpaceMap) {
+        const live = liveSpaceMap.get(s.id);
+        if (!live) return false;
+        if (!isMachineReady(live.machine ?? null, liveMachines)) return false;
+      }
+      return true;
+    });
+
+    if (validSpaces.length === 0) {
+      return [
+        {
+          id: "new-tab-disabled",
+          label: "New tab here",
+          icon: "plus",
+          disabled: true,
+          separated: false,
+          sublabel: "Target space is no longer available",
+          tooltip: "Target space is no longer available",
+          action: null,
+        },
+      ];
+    }
+
+    return validSpaces.map((s) => {
+      const live = liveSpaceMap?.get(s.id);
+      const name = live?.name ?? s.name ?? s.id;
+      const machine = live?.machine ?? s.machine ?? null;
+      return {
+        id: `new-tab-${s.id}`,
+        label: `New tab in ${name}`,
+        icon: "plus",
+        disabled: false,
+        separated: false,
+        sublabel: machine,
+        tooltip: null,
+        action: {
+          type: "run",
+          command: "tab.new",
+          args: { space: s.id, folder: target.folder },
+        },
+      };
+    });
+  }
+
+  if (target.kind !== "worktree" || !target.worktree) return [];
+
+  return buildWorktreeMenuItems(target.worktree, {
+    activeSpaceId,
+    liveSpaces,
+    liveMachines,
+  });
+}
+
 export class ProjectMenu {
   constructor(options, cx, ui) {
     this.options = options ?? {};
@@ -230,6 +395,10 @@ export class ProjectMenu {
 
     if (liveItem.action.type === "run") {
       this.ui.run(liveItem.action.command, liveItem.action.args);
+    } else if (liveItem.action.type === "run-many") {
+      for (const step of liveItem.action.commands ?? []) {
+        this.ui.run(step.command, step.args);
+      }
     } else if (liveItem.action.type === "overlay") {
       this.ui.openOverlay(liveItem.action.spec);
     } else if (liveItem.action.type === "toggle-collapse") {
@@ -258,11 +427,13 @@ export class ProjectMenu {
     }
 
     const headerTitle =
-      this.options.target?.kind === "worktree"
-        ? `${this.options.target.worktree.repoName} · ${this.options.target.worktree.wtName}`
-        : this.options.target?.kind === "pick-space"
-          ? `New tab in ${this.options.target.label ?? "worktree"}`
-          : this.options.target?.repoName ?? null;
+      this.options.target?.kind === "pane"
+        ? this.options.target.pane?.label ?? "Pane"
+        : this.options.target?.kind === "worktree"
+          ? `${this.options.target.worktree.repoName} · ${this.options.target.worktree.wtName}`
+          : this.options.target?.kind === "pick-space"
+            ? `New tab in ${this.options.target.label ?? "worktree"}`
+            : this.options.target?.repoName ?? null;
 
     const list = v_flex()
       .id("pt-menu-list")

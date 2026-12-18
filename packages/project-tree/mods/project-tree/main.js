@@ -458,14 +458,29 @@ export default class ProjectTree extends View {
           el.child(div().text_size(10.5).text_color(on ? t.muted : t.dim).child(String(count)))
         );
 
+    const root = layout();
+    const panelNode = findNode(root, "panel");
+    const panelBody = findNode(root, "panel-body");
+    const handoffOpen = Boolean(panelNode && !panelNode.hidden && panelBody?.active === "handoff");
+    const toggleHandoffPanel = () => {
+      if (handoffOpen) {
+        run("layout.hide", { id: "panel" });
+      } else {
+        run("layout.select", { stack: "panel-body", child: "handoff" });
+        run("layout.show", { id: "panel" });
+      }
+    };
+
     return h_flex()
       .id("pt-switcher")
       .size_full()
       .px(8)
+      .gap(6)
       .items_center()
       .child(
         h_flex()
-          .w_full()
+          .flex_1()
+          .min_w(0)
           .h(24)
           .p(2)
           .gap(2)
@@ -474,6 +489,23 @@ export default class ProjectTree extends View {
           .items_center()
           .child(pill("pt-mode-spaces", "Spaces", spaceCount, NATIVE_CHILD, !active))
           .child(pill("pt-mode-projects", "Projects", projectCount, PROJECT_CHILD, active))
+      )
+      .child(
+        h_flex()
+          .id("pt-open-handoff")
+          .size(24)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .rounded(6)
+          .cursor_pointer()
+          .when(handoffOpen, (el) => el.bg(t.selected).text_color(t.foreground))
+          .when(!handoffOpen, (el) =>
+            el.bg(t.hover).text_color(t.dim).hover((s) => s.bg(t.selected).text_color(t.foreground))
+          )
+          .tooltip(handoffOpen ? "Hide Agent Handoff panel" : "Open Agent Handoff panel")
+          .on_click(toggleHandoffPanel)
+          .child(svg("mods/workspace-chrome/git-compare.svg").size(13))
       );
   }
 
