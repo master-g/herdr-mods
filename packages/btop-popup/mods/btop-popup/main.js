@@ -70,7 +70,16 @@ export default class BtopPopup extends View {
 
     cx.spawn(async () => {
       try {
-        let res = await hc([
+        // Wait for the dialog overlay to attach and resize the PTY before exec'ing btop,
+        // avoiding a narrow/torn first frame from hc's initial default PTY size.
+        const launchCmd = [
+          'init=$(stty size 2>/dev/null || echo "")',
+          'i=0',
+          'while [ "$(stty size 2>/dev/null || echo "")" = "$init" ] && [ "$i" -lt 25 ]; do sleep 0.02; i=$((i+1)); done',
+          'bin=$(command -v btop 2>/dev/null || echo /opt/homebrew/bin/btop)',
+          'exec "$bin"',
+        ].join("; ");
+        const res = await hc([
           "run",
           "--bg",
           "--no-parent",
@@ -80,22 +89,10 @@ export default class BtopPopup extends View {
           "--label",
           `${LABEL_KEY}=1`,
           "--",
-          "btop",
+          "sh",
+          "-c",
+          launchCmd,
         ]);
-        if (res.code !== 0) {
-          res = await hc([
-            "run",
-            "--bg",
-            "--no-parent",
-            "--no-notify",
-            "--rm",
-            "--json",
-            "--label",
-            `${LABEL_KEY}=1`,
-            "--",
-            "/opt/homebrew/bin/btop",
-          ]);
-        }
         if (res.code !== 0) {
           notify({
             title: "Failed to start btop",
