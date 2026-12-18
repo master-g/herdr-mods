@@ -482,3 +482,87 @@ test("P0-1 & P0-2 regressions: pause/resume keeps max 1 in-flight per machine an
   assert.equal(calls.length, 2);
   assert.equal(maxConcurrent, 1);
 });
+
+test("parseBatchStdout decodes OK:ahead:behind while keeping plain OK keys unchanged", () => {
+  const cwds = ["/repos/sync", "/repos/diverged", "/repos/behind-only", "/repos/zero-encoded"];
+  const stdout = [
+    "0", "OK", "/repos/sync", "/repos/sync/.git",
+    "1", "OK:2:1", "/repos/diverged", "/repos/diverged/.git",
+    "2", "OK:0:3", "/repos/behind-only", "/repos/behind-only/.git",
+    "3", "OK:0:0", "/repos/zero-encoded", "/repos/zero-encoded/.git",
+    "",
+  ].join("\0");
+
+  const parsed = parseBatchStdout(cwds, stdout);
+  assert.deepEqual(parsed.get("/repos/sync"), {
+    kind: "git",
+    toplevel: "/repos/sync",
+    commonDir: "/repos/sync/.git",
+    repoRoot: "/repos/sync",
+    repoName: "sync",
+    wtName: "sync",
+    linked: false,
+    submodule: false,
+  });
+  assert.equal(parsed.get("/repos/diverged").ahead, 2);
+  assert.equal(parsed.get("/repos/diverged").behind, 1);
+  assert.equal(parsed.get("/repos/behind-only").ahead, 0);
+  assert.equal(parsed.get("/repos/behind-only").behind, 3);
+  assert.equal("ahead" in parsed.get("/repos/zero-encoded"), false);
+  assert.equal("behind" in parsed.get("/repos/zero-encoded"), false);
+});
+
+test("buildBatchScript reports real ahead/behind counts against upstream without disturbing positional args", async () => {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pt-ab-")));
+  try {
+    const bareRemote = path.join(tmp, "origin.git");
+    const cloneA = path.join(tmp, "clone-a");
+    const cloneB = path.join(tmp, "clone-b");
+    const synced = path.join(tmp, "clone-synced");
+    await fs.mkdir(bareRemote, { recursive: true });
+    await git(bareRemote, ["init", "--bare", "-b", "main"]);
+
+    await git(tmp, ["clone", bareRemote, cloneA]);
+    await fs.writeFile(path.join(cloneA, "base.txt"), "base\n");
+    await git(cloneA, ["add", "."]);
+    await git(cloneA, ["commit", "-m", "base"]);
+    await git(cloneA, ["push", "-u", "origin", "main"]);
+
+    // Clone B pushes 1 upstream commit while Clone A makes 2 local commits -> Clone A is ahead 2, behind 1
+    await git(tmp, ["clone", bareRemote, cloneB]);
+    await fs.writeFile(path.join(cloneB, "remote.txt"), "remote\n");
+    await git(cloneB, ["add", "."]);
+    await git(cloneB, ["commit", "-m", "remote change"]);
+    await git(cloneB, ["push", "origin", "main"]);
+
+    await git(tmp, ["clone", bareRemote, synced]);
+
+    await fs.writeFile(path.join(cloneA, "local1.txt"), "1\n");
+    await git(cloneA, ["add", "."]);
+    await git(cloneA, ["commit", "-m", "local 1"]);
+    await fs.writeFile(path.join(cloneA, "local2.txt"), "2\n");
+    await git(cloneA, ["add", "."]);
+    await git(cloneA, ["commit", "-m", "local 2"]);
+    await git(cloneA, ["fetch", "origin"]);
+
+    const cwds = [cloneA, synced, cloneB];
+    const { stdout } = await runSh(buildBatchScript(), cwds);
+    const parsed = parseBatchStdout(cwds, stdout);
+
+    const aEntry = parsed.get(cloneA);
+    assert.equal(aEntry.kind, "git");
+    assert.equal(aEntry.ahead, 2);
+    assert.equal(aEntry.behind, 1);
+
+    const syncedEntry = parsed.get(synced);
+    assert.equal(syncedEntry.kind, "git");
+    assert.equal("ahead" in syncedEntry, false);
+    assert.equal("behind" in syncedEntry, false);
+
+    const bEntry = parsed.get(cloneB);
+    assert.equal(bEntry.kind, "git");
+    assert.equal(bEntry.repoName, "clone-b");
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

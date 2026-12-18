@@ -7,6 +7,8 @@ import {
   buildProjectModel,
   buildRailItems,
   flattenTreeRows,
+  formatDuration,
+  projectAvatar,
   resolveNewTabTarget,
   serializeProjectTarget,
   serializeWorktreeTarget,
@@ -580,4 +582,130 @@ test("pane and worktree menus expose Agent Handoff and Quick Launch entries safe
   const remoteItems = buildMenuItems(remotePaneTarget, { activeSpaceId: "sp1", liveSpaces });
   assert.equal(remoteItems.find((i) => i.id === "handoff-pane").disabled, true);
   assert.equal(remoteItems.find((i) => i.id === "launch-agent-here").disabled, true);
+});
+
+test("projectAvatar is deterministic, extracts first alphanumeric/unicode char, and falls back to ?", () => {
+  const palette = new Set(["ansi2", "ansi4", "ansi5", "ansi3", "ansi6", "ansi1"]);
+  const a1 = projectAvatar("herdr-mods", '["null","/repos/herdr-mods/.git"]');
+  const a2 = projectAvatar("herdr-mods", '["null","/repos/herdr-mods/.git"]');
+  assert.deepEqual(a1, a2);
+  assert.equal(a1.letter, "H");
+  assert.equal(palette.has(a1.color), true);
+
+  assert.equal(projectAvatar(".dotfiles", "k1").letter, "D");
+  assert.equal(projectAvatar("项目-demo", "k2").letter, "项");
+  assert.equal(projectAvatar("---", "k3").letter, "?");
+  assert.equal(projectAvatar("", "k4").letter, "?");
+  assert.equal(projectAvatar(null, null).letter, "?");
+});
+
+test("formatDuration formats null, invalid, future, <1m, minutes, hours, and days", () => {
+  const now = 1_700_000_000_000;
+  assert.equal(formatDuration(null, now), "");
+  assert.equal(formatDuration(undefined, now), "");
+  assert.equal(formatDuration(Number.NaN, now), "");
+  assert.equal(formatDuration(now + 5000, now), "");
+  assert.equal(formatDuration(now, now), "<1m");
+  assert.equal(formatDuration(now - 59_999, now), "<1m");
+  assert.equal(formatDuration(now - 60_000, now), "1m");
+  assert.equal(formatDuration(now - 59 * 60_000, now), "59m");
+  assert.equal(formatDuration(now - 3_600_000, now), "1h");
+  assert.equal(formatDuration(now - 23 * 3_600_000, now), "23h");
+  assert.equal(formatDuration(now - 86_400_000, now), "1d");
+  assert.equal(formatDuration(now - 5 * 86_400_000, now), "5d");
+});
+
+test("active worktree, ahead/behind, avatar, and agent since propagate to rows and helpers", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [
+    makePane({ pane: "p-solo-1", terminal: "t-solo-1", tab: "tab1", cwd: "/repos/solo", branch: "main" }),
+    makePane({ pane: "p-solo-2", terminal: "t-solo-2", tab: "tab1", cwd: "/repos/solo/sub", branch: "main" }),
+    makePane({ pane: "p-m1", terminal: "t-m1", tab: "tab1", cwd: "/repos/multi", branch: "main" }),
+    makePane({ pane: "p-m2", terminal: "t-m2", tab: "tab1", cwd: "/wt/multi-feat", branch: "feat/ui" }),
+  ];
+  const terminals = [
+    { address: "t-m2", state: "live", parent: null, name: "Lead" },
+    { address: "t-m2-h1", state: "live", parent: "t-m2", name: "Subagent", status: "working" },
+  ];
+  const agents = [
+    { address: "t-solo-1", pane: "p-solo-1", status: "working", since: 1_700_000_000_000 },
+    { address: "t-m2-h1", pane: null, status: "blocked", since: 1_700_000_120_000 },
+  ];
+  const probes = new Map([
+    [probeKey(null, "/repos/solo"), { ...gitProbe("/repos/solo", "/repos/solo/.git"), ahead: 1, behind: 0 }],
+    [probeKey(null, "/repos/solo/sub"), { ...gitProbe("/repos/solo", "/repos/solo/.git"), ahead: 3, behind: 2 }],
+    [probeKey(null, "/repos/multi"), { ...gitProbe("/repos/multi", "/repos/multi/.git"), ahead: 0, behind: 4 }],
+    [probeKey(null, "/wt/multi-feat"), { ...gitProbe("/wt/multi-feat", "/repos/multi/.git", { linked: true, wtName: "multi-feat" }), ahead: 2, behind: 1 }],
+  ]);
+
+  const model = buildProjectModel({ spaces, panes, terminals, agents, probes });
+  const soloProj = model.projects.find((p) => p.repoName === "solo");
+  assert.equal(soloProj.worktrees[0].ahead, 3);
+  assert.equal(soloProj.worktrees[0].behind, 2);
+  assert.equal(soloProj.panes.find((p) => p.paneId === "p-solo-1").since, 1_700_000_000_000);
+  assert.equal(soloProj.panes.find((p) => p.paneId === "p-solo-2").since, null);
+
+  const multiProj = model.projects.find((p) => p.repoName === "multi");
+  const featWt = multiProj.worktrees.find((w) => w.wtName === "multi-feat");
+  assert.equal(featWt.panes[0].helpers[0].since, 1_700_000_120_000);
+
+  // Focusing a pane inside collapsedWorktree project marks that project row active
+  const rowsFocusSolo = flattenTreeRows(model, { focusedPaneId: "p-solo-1" });
+  const soloRow = rowsFocusSolo.find((r) => r.kind === "project" && r.project.repoName === "solo");
+  assert.equal(soloRow.active, true);
+  assert.equal(soloRow.ahead, 3);
+  assert.equal(soloRow.behind, 2);
+  assert.equal(soloRow.avatar.letter, "S");
+  const multiWtRows1 = rowsFocusSolo.filter((r) => r.kind === "worktree");
+  assert.equal(multiWtRows1.every((r) => r.active === false), true);
+
+  // Focusing a helper terminal inside a linked worktree marks that worktree active
+  const rowsFocusHelper = flattenTreeRows(model, { focusedPaneId: null, focusedTerminal: "t-m2-h1" });
+  const featRow = rowsFocusHelper.find((r) => r.kind === "worktree" && r.worktree.wtName === "multi-feat");
+  const mainRow = rowsFocusHelper.find((r) => r.kind === "worktree" && r.worktree.wtName === "multi");
+  assert.equal(featRow.active, true);
+  assert.equal(featRow.ahead, 2);
+  assert.equal(featRow.behind, 1);
+  assert.equal(mainRow.active, false);
+  assert.equal(mainRow.ahead, 0);
+  assert.equal(mainRow.behind, 4);
+});
+
+test("helper rows carry exact treeGuides and isLast for multi-sibling and nested multi-depth trees", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [makePane({ pane: "p-root", terminal: "t-root", tab: "tab1", cwd: "/repos/app" })];
+  const terminals = [
+    { address: "t-root", state: "live", parent: null, name: "Lead" },
+    { address: "h1", state: "live", parent: "t-root", name: "H1", status: "working" },
+    { address: "h1a", state: "live", parent: "h1", name: "H1a", status: "working" },
+    { address: "h1a_i", state: "live", parent: "h1a", name: "H1a-i", status: "idle" },
+    { address: "h1b", state: "live", parent: "h1", name: "H1b", status: "done" },
+    { address: "h2", state: "live", parent: "t-root", name: "H2", status: "working" },
+    { address: "h2a", state: "live", parent: "h2", name: "H2a", status: "working" },
+  ];
+  const probes = new Map([[probeKey(null, "/repos/app"), gitProbe("/repos/app", "/repos/app/.git")]]);
+
+  const model = buildProjectModel({ spaces, panes, terminals, probes });
+  const helperRows = flattenTreeRows(model).filter((r) => r.kind === "helper");
+
+  assert.deepEqual(
+    helperRows.map((r) => ({
+      addr: r.helper.address,
+      depth: r.helper.depth,
+      treeGuides: r.treeGuides,
+      isLast: r.isLast,
+    })),
+    [
+      { addr: "h1", depth: 0, treeGuides: [], isLast: false },
+      { addr: "h1a", depth: 1, treeGuides: [true], isLast: false },
+      { addr: "h1a_i", depth: 2, treeGuides: [true, true], isLast: true },
+      { addr: "h1b", depth: 1, treeGuides: [true], isLast: true },
+      { addr: "h2", depth: 0, treeGuides: [], isLast: true },
+      { addr: "h2a", depth: 1, treeGuides: [false], isLast: true },
+    ]
+  );
 });

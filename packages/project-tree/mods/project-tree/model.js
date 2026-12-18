@@ -7,6 +7,32 @@ const STATUS_RANK = {
   idle: 1,
 };
 
+const AVATAR_COLORS = ["ansi2", "ansi4", "ansi5", "ansi3", "ansi6", "ansi1"];
+
+export function projectAvatar(repoName, key) {
+  const match = String(repoName ?? "").match(/[\p{L}\p{N}]/u);
+  const letter = match ? match[0].toUpperCase() : "?";
+  const seed = String(key || repoName || "");
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const color = AVATAR_COLORS[(hash >>> 0) % AVATAR_COLORS.length];
+  return { letter, color };
+}
+
+export function formatDuration(sinceMs, nowMs = Date.now()) {
+  if (sinceMs == null || !Number.isFinite(sinceMs) || !Number.isFinite(nowMs) || nowMs < sinceMs) {
+    return "";
+  }
+  const diff = nowMs - sinceMs;
+  if (diff < 60_000) return "<1m";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
+  return `${Math.floor(diff / 86_400_000)}d`;
+}
+
 export function urgency(status) {
   return STATUS_RANK[status] ?? 0;
 }
@@ -104,6 +130,7 @@ function attachHelpers(panes, terminals, agentByAddress) {
         label: kid.name || kid.template || kid.program?.name || kid.address,
         program: kid.program ?? null,
         status: normalizeHelperStatus(kid, agentByAddress),
+        since: agentByAddress.get(kid.address)?.since ?? null,
         depth,
       });
       walk(kid.address, rootPaneTerm, depth + 1, visited);
@@ -185,6 +212,7 @@ export function buildProjectModel({
       cwd: isModPane ? null : (p.cwd ?? null),
       branch: isModPane ? null : (p.branch ?? null),
       status: agent?.status ?? p.status ?? null,
+      since: agent?.since ?? null,
       pinned: Boolean(agent?.pinned),
       program: p.program ?? agent?.program ?? null,
       title: p.title ?? "",
@@ -250,6 +278,8 @@ export function buildProjectModel({
           linked: Boolean(entry.linked),
           submodule: Boolean(entry.submodule),
           branch: null,
+          ahead: 0,
+          behind: 0,
           panes: [],
           spaces: [],
           status: null,
@@ -257,6 +287,9 @@ export function buildProjectModel({
         project.worktreesMap.set(wtKey, wt);
         worktreesByKey.set(wtKey, wt);
       }
+
+      if (typeof entry.ahead === "number" && entry.ahead > wt.ahead) wt.ahead = entry.ahead;
+      if (typeof entry.behind === "number" && entry.behind > wt.behind) wt.behind = entry.behind;
 
       wt.panes.push(item);
       if (!tabWorktrees.has(item.tabId)) tabWorktrees.set(item.tabId, new Set());
@@ -484,6 +517,45 @@ export function serializePaneTarget(pane, worktree = null) {
   };
 }
 
+function computeHelperTreeMeta(helpers, idx) {
+  const depth = helpers[idx].depth ?? 0;
+  let isLast = true;
+  for (let j = idx + 1; j < helpers.length; j++) {
+    const d = helpers[j].depth ?? 0;
+    if (d < depth) break;
+    if (d === depth) {
+      isLast = false;
+      break;
+    }
+  }
+  const treeGuides = [];
+  for (let lvl = 0; lvl < depth; lvl++) {
+    let hasContinuation = false;
+    for (let j = idx + 1; j < helpers.length; j++) {
+      const d = helpers[j].depth ?? 0;
+      if (d < lvl) break;
+      if (d === lvl) {
+        hasContinuation = true;
+        break;
+      }
+    }
+    treeGuides.push(hasContinuation);
+  }
+  return { treeGuides, isLast };
+}
+
+function worktreeIsActive(wt, focusedPaneId, focusedTerminal) {
+  if (!wt || (!focusedPaneId && !focusedTerminal)) return false;
+  for (const p of wt.panes) {
+    if (focusedPaneId && p.paneId === focusedPaneId) return true;
+    if (focusedTerminal && p.terminal === focusedTerminal) return true;
+    for (const h of p.helpers) {
+      if (focusedTerminal && h.address === focusedTerminal) return true;
+    }
+  }
+  return false;
+}
+
 function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKind, focusedPaneId, focusedTerminal, helpersDefault, helperFolds }) {
   const hasBlocked = pane.helpers.some((h) => h.status === "blocked");
   const userChoice = pane.terminal ? helperFolds?.[pane.terminal] : undefined;
@@ -509,13 +581,17 @@ function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKi
   });
 
   if (pane.helpers.length > 0 && !helpersFolded) {
-    for (const helper of pane.helpers) {
+    for (let idx = 0; idx < pane.helpers.length; idx++) {
+      const helper = pane.helpers[idx];
+      const { treeGuides, isLast } = computeHelperTreeMeta(pane.helpers, idx);
       rows.push({
         id: `helper:${pane.paneId}:${helper.address}`,
         kind: "helper",
         indent,
         helper,
         parentPane: pane,
+        treeGuides,
+        isLast,
         focused: Boolean(focusedTerminal && helper.address === focusedTerminal),
         canAddTab: false,
         menuTarget: null,
@@ -572,10 +648,14 @@ export function flattenTreeRows(
         indent: 0,
         collapseKey: project.key,
         project,
+        avatar: projectAvatar(project.repoName, project.key),
         worktree: wt,
         collapsedWorktree: true,
         collapsed: projCollapsed,
+        active: worktreeIsActive(wt, focusedPaneId, focusedTerminal),
         branch: wt.branch,
+        ahead: wt.ahead ?? 0,
+        behind: wt.behind ?? 0,
         focused: false,
         canAddTab: wt.spaces.length > 0,
         addWorktree: wt,
@@ -603,6 +683,7 @@ export function flattenTreeRows(
         indent: 0,
         collapseKey: project.key,
         project,
+        avatar: projectAvatar(project.repoName, project.key),
         worktree: null,
         collapsedWorktree: false,
         collapsed: projCollapsed,
@@ -626,7 +707,10 @@ export function flattenTreeRows(
             project,
             worktree: wt,
             collapsed: wtCollapsed,
+            active: worktreeIsActive(wt, focusedPaneId, focusedTerminal),
             branch: wt.branch,
+            ahead: wt.ahead ?? 0,
+            behind: wt.behind ?? 0,
             focused: false,
             canAddTab: wt.spaces.length > 0,
             addWorktree: wt,

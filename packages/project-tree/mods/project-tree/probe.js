@@ -61,6 +61,37 @@ export function classifyGitPaths(rawToplevel, rawCommonDir) {
 export function buildBatchScript() {
   return [
     "nl='\n'",
+    "tab='\t'",
+    'emit_ok() {',
+    '  ab_status=OK',
+    '  ab_x=$(LC_ALL=C git -C "$2" --no-optional-locks -c core.fsmonitor=false rev-list --left-right --count HEAD...@{u} 2>/dev/null; s=$?; printf x; exit "$s")',
+    '  if [ "$?" -eq 0 ]; then',
+    '    ab=${ab_x%x}',
+    '    ab=${ab%"$nl"}',
+    '    ab_a=""',
+    '    ab_b=""',
+    '    case "$ab" in',
+    '      *"$tab"*)',
+    '        ab_a=${ab%%"$tab"*}',
+    '        ab_b=${ab##*"$tab"}',
+    '        ;;',
+    '      *" "*)',
+    '        ab_a=${ab%%" "*}',
+    '        ab_b=${ab##*" "}',
+    '        ;;',
+    '    esac',
+    '    case "$ab_a:$ab_b" in',
+    '      :*|*:|*:*:*) ;;',
+    '      *[!0-9:]*) ;;',
+    '      *)',
+    '        if [ "$ab_a" -gt 0 ] || [ "$ab_b" -gt 0 ]; then',
+    '          ab_status="OK:${ab_a}:${ab_b}"',
+    '        fi',
+    '        ;;',
+    '    esac',
+    '  fi',
+    '  printf "%d\\0%s\\0%s\\0%s\\0" "$1" "$ab_status" "$3" "$4"',
+    '}',
     'is_pf_echo() {',
     '  case "$1" in',
     '    --path-format=absolute|--path-format=absolute"$nl"*) return 0 ;;',
@@ -124,7 +155,7 @@ export function buildBatchScript() {
     '        *) cst=1 ;;',
     '      esac',
     '      if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
-    '        printf "%d\\0OK\\0%s\\0%s\\0" "$i" "$top" "$common"',
+    '        emit_ok "$i" "$d" "$top" "$common"',
     '      else',
     '        run_git_err "$d"',
     '        if is_not_repo "$GIT_ERR"; then',
@@ -162,7 +193,7 @@ export function buildBatchScript() {
     '          *) cst=1 ;;',
     '        esac',
     '        if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
-    '          printf "%d\\0OK\\0%s\\0%s\\0" "$i" "$top" "$common"',
+    '          emit_ok "$i" "$d" "$top" "$common"',
     '        else',
     '          run_git_err "$d"',
     '          if is_not_repo "$GIT_ERR"; then',
@@ -204,9 +235,19 @@ export function parseBatchStdout(cwds, stdout) {
       results.set(cwd, { kind: "unavailable", error: "git not installed" });
     } else if (status === "GITERR") {
       results.set(cwd, { kind: "unavailable", error: toplevel || "git probe failed" });
-    } else if (status === "OK") {
+    } else if (status === "OK" || /^OK:(\d+):(\d+)$/.test(status)) {
       if (toplevel && commonDir && (commonDir.startsWith("/") || /^[A-Za-z]:[\\/]/.test(commonDir))) {
-        results.set(cwd, classifyGitPaths(toplevel, commonDir));
+        const entry = classifyGitPaths(toplevel, commonDir);
+        const m = /^OK:(\d+):(\d+)$/.exec(status);
+        if (m) {
+          const ahead = Number(m[1]);
+          const behind = Number(m[2]);
+          if (ahead > 0 || behind > 0) {
+            entry.ahead = ahead;
+            entry.behind = behind;
+          }
+        }
+        results.set(cwd, entry);
       } else {
         results.set(cwd, { kind: "unavailable", error: "incomplete git probe record" });
       }

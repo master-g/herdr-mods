@@ -22,7 +22,13 @@ import {
   window,
 } from "herdr";
 import { ProbeManager } from "./probe.js";
-import { buildProjectModel, buildRailItems, flattenTreeRows, resolveNewTabTarget } from "./model.js";
+import {
+  buildProjectModel,
+  buildRailItems,
+  flattenTreeRows,
+  formatDuration,
+  resolveNewTabTarget,
+} from "./model.js";
 import { ProjectMenu, buildMenuItems } from "./menu.js";
 
 const STACK_ID = "sidebar-mode";
@@ -160,21 +166,36 @@ function appIcon(program, size, t, isModPane = false) {
   return icon(isModPane ? "files" : "terminal", size).text_color(t.dim);
 }
 
-function statusMark(t, status) {
+function statusMark(t, status, { compactBlocked = false } = {}) {
   if (!status) return null;
   if (status === "blocked") {
+    if (compactBlocked) {
+      return h_flex()
+        .h(16)
+        .px(5)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(4)
+        .bg(`${t.blocked}26`)
+        .text_color(t.blocked)
+        .text_size(10)
+        .font_semibold()
+        .child("!");
+    }
     return h_flex()
-      .h(16)
-      .px(5)
+      .h(18)
+      .px(6)
       .flex_none()
       .items_center()
       .justify_center()
-      .rounded(4)
+      .rounded(5)
       .bg(`${t.blocked}26`)
       .text_color(t.blocked)
-      .text_size(10)
+      .text_size(10.5)
       .font_semibold()
-      .child("!");
+      .whitespace_nowrap()
+      .child("Needs you");
   }
   const slot = h_flex().w(14).flex_none().items_center().justify_center();
   if (status === "working") {
@@ -184,6 +205,43 @@ function statusMark(t, status) {
   if (status === "done") return slot.child(dot.bg(t.done));
   if (status === "idle") return slot.child(dot.border(1.5).border_color(t.idle ?? t.dim));
   return null;
+}
+
+function formatAheadBehind(ahead, behind) {
+  const parts = [];
+  if (ahead > 0) parts.push(`↑${ahead}`);
+  if (behind > 0) parts.push(`↓${behind}`);
+  return parts.join(" ");
+}
+
+function renderTreeRail(treeGuides, isLast, t) {
+  const lineColor = t.input ?? t.border ?? t.hover;
+  const cols = [];
+  for (const hasContinuation of treeGuides ?? []) {
+    const col = div().w(11).h_full().relative().flex_none().mr(5);
+    if (hasContinuation) {
+      col.child(div().absolute().top(0).bottom(0).left(0).w(1.5).bg(lineColor));
+    }
+    cols.push(col);
+  }
+  const elbowCol = div().w(11).h_full().relative().flex_none().mr(5);
+  if (!isLast) {
+    elbowCol.child(div().absolute().top(7).bottom(0).left(0).w(1.5).bg(lineColor));
+  }
+  elbowCol.child(
+    div()
+      .absolute()
+      .top(0)
+      .left(0)
+      .w(11)
+      .h(13)
+      .border_l(1.5)
+      .border_b(1.5)
+      .border_color(lineColor)
+      .rounded_bl(6)
+  );
+  cols.push(elbowCol);
+  return h_flex().h_full().flex_none().items_center().children(cols);
 }
 
 function railDotColor(t, status) {
@@ -260,6 +318,8 @@ export default class ProjectTree extends View {
 
     this.scroll = ScrollHandle.new();
     this.hoveredRow = null;
+    this.pointerAt = 0;
+    this.lastDurBucket = Math.floor(Date.now() / 30000);
     this.revealedId = null;
     this.revealedIdx = -1;
     this.lastNarrow = null;
@@ -361,6 +421,13 @@ export default class ProjectTree extends View {
     if (justActivated || sig !== this.lastTargetSig) {
       this.lastTargetSig = sig;
       this.publishProjectCount(targets);
+    }
+    const durBucket = Math.floor(Date.now() / 30000);
+    if (durBucket !== this.lastDurBucket) {
+      this.lastDurBucket = durBucket;
+      if (agents().some((a) => a.since != null)) {
+        this.needsNotify = true;
+      }
     }
     if (this.needsNotify) {
       this.needsNotify = false;
@@ -607,6 +674,7 @@ export default class ProjectTree extends View {
       .hover((s) => s.bg(t.selected).text_color(t.foreground))
       .tooltip(`New tab in ${worktree.wtName}`)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
         this.handleAddTab(worktree);
@@ -614,11 +682,32 @@ export default class ProjectTree extends View {
       .child(icon("plus", 12));
   }
 
-  renderRow(t, row, userHome) {
+  renderMenuButton(t, id, menuTarget) {
+    return h_flex()
+      .id(`pt-menu-${id}`)
+      .size(18)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(4)
+      .cursor_pointer()
+      .text_color(t.dim)
+      .hover((s) => s.bg(t.selected).text_color(t.foreground))
+      .tooltip("More actions")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.openMenu(menuTarget);
+      })
+      .child(svg("mods/project-tree/icons/ellipsis.svg").size(12).flex_none());
+  }
+
+  renderRow(t, row, userHome, nowMs) {
     const hovered = this.hoveredRow === row.id;
     const onHover = (over, cx) => {
       if (over) {
-        if (this.hoveredRow !== row.id) {
+        if (Date.now() - this.pointerAt < 150 && this.hoveredRow !== row.id) {
           this.hoveredRow = row.id;
           cx.notify();
         }
@@ -630,16 +719,22 @@ export default class ProjectTree extends View {
 
     if (row.kind === "project") {
       const p = row.project;
+      const avatar = row.avatar ?? { letter: "?", color: "ansi4" };
+      const avatarColor = t[avatar.color] ?? t.ansi4 ?? t.foreground;
       const statusEl = row.collapsed ? statusMark(t, p.status) : null;
+      const abText =
+        row.collapsedWorktree && row.active && ((row.ahead ?? 0) > 0 || (row.behind ?? 0) > 0)
+          ? formatAheadBehind(row.ahead ?? 0, row.behind ?? 0)
+          : "";
       return h_flex()
         .id(row.id)
-        .h(27)
+        .h(28)
         .mt(4)
         .px(8)
-        .gap(5)
+        .gap(7)
         .flex_none()
         .items_center()
-        .rounded(6)
+        .rounded(7)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_hover(onHover)
@@ -651,23 +746,45 @@ export default class ProjectTree extends View {
           cx.stop_propagation();
           this.openMenu(row.menuTarget);
         })
-        .child(icon(row.collapsed ? "chevron-right" : "chevron-down", 12).text_color(t.dim))
-        .when(Boolean(p.machine), (el) => el.child(icon("server", 11).text_color(t.dim)))
+        .child(
+          h_flex()
+            .size(18)
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(5)
+            .bg(`${avatarColor}28`)
+            .text_color(avatarColor)
+            .text_size(10.5)
+            .font_semibold()
+            .child(avatar.letter)
+        )
         .child(
           div()
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(12)
+            .text_size(12.5)
             .font_medium()
             .text_color(t.foreground)
             .tooltip(p.repoRoot)
             .child(p.repoName)
         )
-        .when(row.collapsedWorktree && Boolean(row.branch), (el) =>
+        .when(Boolean(p.machine), (el) => el.child(icon("server", 11).text_color(t.dim)))
+        .when(Boolean(abText), (el) =>
           el.child(
             div()
-              .max_w(92)
+              .flex_none()
+              .text_size(10.5)
+              .text_color(t.dim)
+              .whitespace_nowrap()
+              .child(abText)
+          )
+        )
+        .when(row.collapsedWorktree && Boolean(row.branch) && !hovered, (el) =>
+          el.child(
+            div()
+              .max_w(72)
               .flex_none()
               .px(5)
               .py(1)
@@ -686,10 +803,13 @@ export default class ProjectTree extends View {
               .flex_none()
               .text_size(10.5)
               .text_color(t.dim)
+              .whitespace_nowrap()
               .child(`${row.worktreeCount} wt`)
           )
         )
+        .when(row.collapsed, (el) => el.child(icon("chevron-right", 11).text_color(t.dim)))
         .when(Boolean(statusEl), (el) => el.child(statusEl))
+        .when(hovered && Boolean(row.menuTarget), (el) => el.child(this.renderMenuButton(t, row.id, row.menuTarget)))
         .when(hovered && row.canAddTab, (el) => el.child(this.renderAddButton(t, row.id, row.addWorktree)));
     }
 
@@ -698,17 +818,22 @@ export default class ProjectTree extends View {
       const wtLabel = wt.linked ? wt.wtName : wt.branch ?? wt.wtName;
       const wtDetail = wt.linked && wt.branch && wt.branch !== wt.wtName ? wt.branch : null;
       const statusEl = row.collapsed ? statusMark(t, wt.status) : null;
+      const abText =
+        row.active && ((row.ahead ?? 0) > 0 || (row.behind ?? 0) > 0)
+          ? formatAheadBehind(row.ahead ?? 0, row.behind ?? 0)
+          : "";
       return h_flex()
         .id(row.id)
-        .h(25)
-        .pl(14)
+        .h(26)
+        .pl(22)
         .pr(8)
         .gap(5)
         .flex_none()
         .items_center()
         .rounded(6)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .when(row.active, (el) => el.bg(t.raised ?? t.hover))
+        .when(!row.active, (el) => el.hover((s) => s.bg(t.hover)))
         .on_hover(onHover)
         .on_click((_e, cx) => {
           toggleCollapsedKey(row.collapseKey, this.localCollapsed);
@@ -718,19 +843,28 @@ export default class ProjectTree extends View {
           cx.stop_propagation();
           this.openMenu(row.menuTarget);
         })
-        .child(icon(row.collapsed ? "chevron-right" : "chevron-down", 11).text_color(t.dim))
-        .child(icon(wt.linked ? "branch" : "folder", 12).text_color(t.dim))
+        .child(icon(wt.linked ? "branch" : "folder", 12).text_color(row.active ? t.foreground : t.dim))
         .child(
           div()
             .flex_1()
             .min_w(0)
             .truncate()
             .text_size(12)
-            .text_color(t.muted)
+            .text_color(row.active ? t.foreground : t.muted)
             .tooltip(wt.branch ? `${wt.toplevel} (${wt.branch})` : wt.toplevel)
             .child(wtLabel)
         )
-        .when(Boolean(wtDetail), (el) =>
+        .when(Boolean(abText), (el) =>
+          el.child(
+            div()
+              .flex_none()
+              .text_size(10.5)
+              .text_color(t.dim)
+              .whitespace_nowrap()
+              .child(abText)
+          )
+        )
+        .when(Boolean(wtDetail) && !hovered, (el) =>
           el.child(
             div()
               .max_w(72)
@@ -742,7 +876,9 @@ export default class ProjectTree extends View {
               .child(wtDetail)
           )
         )
+        .when(row.collapsed, (el) => el.child(icon("chevron-right", 11).text_color(t.dim)))
         .when(Boolean(statusEl), (el) => el.child(statusEl))
+        .when(hovered && Boolean(row.menuTarget), (el) => el.child(this.renderMenuButton(t, row.id, row.menuTarget)))
         .when(hovered && row.canAddTab, (el) => el.child(this.renderAddButton(t, row.id, row.addWorktree)));
     }
 
@@ -771,14 +907,14 @@ export default class ProjectTree extends View {
 
     if (row.kind === "helper") {
       const h = row.helper;
-      const pl = (row.indent === 2 ? 32 : 24) + Math.min(h.depth, 2) * 8;
+      const pl = (row.indent === 2 ? 34 : 26) + 6;
       const statusEl = statusMark(t, h.status);
+      const dur = h.status && h.since != null ? formatDuration(h.since, nowMs) : "";
       return h_flex()
         .id(row.id)
         .h(24)
         .pl(pl)
         .pr(8)
-        .gap(6)
         .flex_none()
         .items_center()
         .rounded(6)
@@ -787,8 +923,9 @@ export default class ProjectTree extends View {
         .when(!row.focused, (el) => el.hover((s) => s.bg(t.hover)))
         .tooltip(h.label)
         .on_click(() => run("terminal.peek", { terminal: h.address }))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child("↳"))
+        .child(renderTreeRail(row.treeGuides, row.isLast, t))
         .child(appIcon(h.program, 13, t, false))
+        .child(div().w(6).flex_none())
         .child(
           div()
             .flex_1()
@@ -798,11 +935,22 @@ export default class ProjectTree extends View {
             .text_color(row.focused ? t.foreground : t.muted)
             .child(h.label)
         )
-        .when(Boolean(statusEl), (el) => el.child(statusEl));
+        .when(Boolean(dur), (el) =>
+          el.child(
+            div()
+              .ml(6)
+              .flex_none()
+              .text_size(10.5)
+              .text_color(t.dim)
+              .whitespace_nowrap()
+              .child(dur)
+          )
+        )
+        .when(Boolean(statusEl), (el) => el.child(div().ml(6).flex_none().child(statusEl)));
     }
 
     const pane = row.pane;
-    const pl = row.indent === 2 ? 22 : 14;
+    const pl = row.indent === 2 ? 34 : 26;
     const statusEl = statusMark(t, pane.status);
     const meta =
       row.kind === "other-pane" && row.folder
@@ -816,6 +964,7 @@ export default class ProjectTree extends View {
         : pane.isModPane && pane.mod
           ? pane.mod
           : null;
+    const dur = pane.status && pane.since != null && !meta ? formatDuration(pane.since, nowMs) : "";
 
     const tipParts = [
       pane.label,
@@ -897,6 +1046,16 @@ export default class ProjectTree extends View {
             .when(row.helpersFolded, (btn) => btn.child(String(row.helpersCount)))
         )
       )
+      .when(Boolean(dur), (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .text_size(10.5)
+            .text_color(t.dim)
+            .whitespace_nowrap()
+            .child(dur)
+        )
+      )
       .when(Boolean(statusEl), (el) => el.child(statusEl));
   }
 
@@ -946,6 +1105,7 @@ export default class ProjectTree extends View {
     this.lastNarrow = false;
 
     const userHome = home();
+    const nowMs = Date.now();
 
     return v_flex()
       .id("pt-tree-root")
@@ -973,7 +1133,10 @@ export default class ProjectTree extends View {
             .overflow_y_scrollbar()
             .mode("hover")
             .track_scroll(this.scroll)
-            .children(rows.map((row) => this.renderRow(t, row, userHome)))
+            .on_mouse_move(() => {
+              this.pointerAt = Date.now();
+            })
+            .children(rows.map((row) => this.renderRow(t, row, userHome, nowMs)))
         )
       );
   }
