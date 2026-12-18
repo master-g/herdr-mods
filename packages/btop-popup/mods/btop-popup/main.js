@@ -1,6 +1,6 @@
-// Hotkey popup for btop (keys.json: "cmd-alt-v": "mod.open:btop-popup").
-// Opens btop in a centered dialog overlay; pressing the hotkey again, clicking outside,
-// clicking Close, or pressing `q` inside btop closes the dialog and terminates btop cleanly.
+// Hotkey popup for btop (keys.json: "cmd-shift-h": "mod.open:btop-popup").
+// Opens btop in a centered dialog overlay; pressing the hotkey again, pressing `q` or `Esc`,
+// clicking outside, or clicking Close closes the dialog and terminates btop cleanly.
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import {
@@ -10,6 +10,7 @@ import {
   notify,
   openOverlay,
   props,
+  run,
   shared,
   setShared,
   terminals,
@@ -36,8 +37,18 @@ export default class BtopPopup extends View {
     this.bar = Boolean(p.bar);
     this.terminal = p.terminal || null;
     this.overlay = p.overlay || null;
+    this.closed = false;
 
-    if (this.bar || checking() || !this.overlay) return;
+    if (this.bar) {
+      this.handle = cx.focus_handle();
+      this.handle.focus();
+      cx.timer.after(50, () => {
+        if (!this.closed) this.handle.focus();
+      });
+      return;
+    }
+
+    if (checking() || !this.overlay) return;
 
     // Launcher mode: toggle off if already open, else spawn btop and open dialog.
     const active = shared(SHARED_KEY);
@@ -131,7 +142,16 @@ export default class BtopPopup extends View {
     });
   }
 
+  dismiss(cx) {
+    this.closed = true;
+    setShared(SHARED_KEY, null);
+    if (this.overlay) closeOverlay(this.overlay);
+    const addr = this.terminal;
+    cx.spawn(() => killBtop(addr));
+  }
+
   async close() {
+    this.closed = true;
     if (!this.bar) return;
     const active = shared(SHARED_KEY);
     if (active?.terminal === this.terminal) setShared(SHARED_KEY, null);
@@ -141,9 +161,25 @@ export default class BtopPopup extends View {
   render() {
     if (!this.bar) return div();
     const t = theme();
-    const overlayId = this.overlay;
     const addr = this.terminal;
     return h_flex()
+      .id("btop-bar")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => {
+        if (e.modifiers?.platform) return;
+        const noMod = !e.modifiers?.control && !e.modifiers?.alt;
+        if (noMod && (e.key === "q" || e.key === "escape")) {
+          this.dismiss(cx);
+          cx.stop_propagation();
+          return;
+        }
+        if (addr && e.keystroke) {
+          try {
+            run("terminal.send_key", { keys: e.keystroke, terminal: addr });
+          } catch {}
+          cx.stop_propagation();
+        }
+      })
       .size_full()
       .px(12)
       .gap(8)
@@ -153,7 +189,7 @@ export default class BtopPopup extends View {
       .border_color(t.border)
       .text_size(12)
       .child(div().font_semibold().text_color(t.foreground).child("btop"))
-      .child(div().text_color(t.dim).child("q to quit · click outside or Cmd+Alt+V to close"))
+      .child(div().text_color(t.dim).child("q / Esc / Cmd+Shift+H to close"))
       .child(div().flex_1())
       .child(
         div()
@@ -164,11 +200,7 @@ export default class BtopPopup extends View {
           .text_color(t.muted)
           .cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => {
-            setShared(SHARED_KEY, null);
-            if (overlayId) closeOverlay(overlayId);
-            cx.spawn(() => killBtop(addr));
-          })
+          .on_click((_e, cx) => this.dismiss(cx))
           .child("✕"),
       );
   }

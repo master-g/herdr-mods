@@ -37,9 +37,9 @@ has an agent (in any status: an idle one may still have work or background tasks
 than the shell, or a shell with background jobs (its child processes). Then Herdr's confirm dialog lists what's running.
 Only the key is guarded: the tab bar's ×, menus and the picker close without asking.
 
-**`btop-popup`**: Cmd+Alt+V (`"cmd-alt-v": "mod.open:btop-popup"` in `keys.json`) or Command Palette (`System Vitals (btop)`)
-toggles a centered `btop` dialog overlay. Pressing the hotkey again, clicking outside, clicking `✕`, or pressing `q`
-inside `btop` closes the dialog and terminates the `btop` terminal cleanly.
+**`btop-popup`**: Cmd+Shift+H (`"cmd-shift-h": "mod.open:btop-popup"` in `keys.json`) or Command Palette (`System Vitals (btop)`)
+toggles a centered `btop` dialog overlay. Pressing the hotkey again, pressing `q` or `Esc`, clicking outside, or clicking
+`✕` closes the dialog and terminates the `btop` terminal cleanly.
 
 **`layouts/personal.json`**: Herdr's `main` layout (0.1.21) with Agent Usage's widget at the top of the sidebar (plus `usage_widget` and `pane_veil` Look options), `pane-menu` terminal right-click menu, `editor-links` link handler, Git Panel in Changes, and Project Search in the right panel stack.
 
