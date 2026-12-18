@@ -300,6 +300,131 @@ export function buildLaunchCommand(
   return { command: "terminal.open", args };
 }
 
+function stripTrailingSlash(p) {
+  if (typeof p !== "string" || p.length <= 1) return p ?? "";
+  return p.replace(/\/+$/, "") || "/";
+}
+
+function isPathUnderOrEqual(child, root) {
+  const c = stripTrailingSlash(child);
+  const r = stripTrailingSlash(root);
+  if (!c || !r) return false;
+  if (c === r) return true;
+  return r === "/" ? c.startsWith("/") : c.startsWith(`${r}/`);
+}
+
+/**
+ * Re-verifies a local launch/handoff target against live Herdr spaces and panes
+ * right before emitting pane.focus / terminal.open / tab.new.
+ * Guarantees local targets never leak into a remote space or blindly split a remote pane.
+ */
+export function resolveLiveLaunchPlan(
+  target,
+  requestedPlace = "right",
+  { liveSpaces = [], livePanes = [] } = {}
+) {
+  if (target?.machine) {
+    return { ok: false, error: `Remote machine (${target.machine}) quick launch is not supported.` };
+  }
+
+  const folder = cleanString(target?.cwd);
+  if (!folder) {
+    return { ok: false, error: "No local folder available for launch." };
+  }
+
+  const spacesList = Array.isArray(liveSpaces) ? liveSpaces : [];
+  const panesList = Array.isArray(livePanes) ? livePanes : [];
+
+  const spaceById = new Map();
+  const tabToSpace = new Map();
+  for (const s of spacesList) {
+    if (!s || typeof s.id !== "string" || !s.id) continue;
+    spaceById.set(s.id, s);
+    for (const tab of s.tabs ?? []) {
+      if (tab?.id) tabToSpace.set(tab.id, s);
+    }
+  }
+
+  const isLocalSpace = (s) => Boolean(s && (s.machine ?? null) === null);
+  const paneSpace = (p) => (p?.tab ? tabToSpace.get(p.tab) ?? null : null);
+  const isLocalPane = (p) => Boolean(p && typeof p.pane === "string" && p.pane && isLocalSpace(paneSpace(p)));
+
+  const targetPaneId = cleanString(target?.paneId);
+  const exactPane = targetPaneId
+    ? panesList.find((p) => p.pane === targetPaneId && isLocalPane(p)) ?? null
+    : null;
+
+  const candidateSpaceIds = [];
+  const primarySpaceId = cleanString(target?.spaceId);
+  if (primarySpaceId) candidateSpaceIds.push(primarySpaceId);
+  if (Array.isArray(target?.candidateSpaces)) {
+    for (const cs of target.candidateSpaces) {
+      const id = cleanString(typeof cs === "string" ? cs : cs?.id);
+      if (id && !candidateSpaceIds.includes(id)) candidateSpaceIds.push(id);
+    }
+  }
+
+  let verifiedSpaceId = null;
+  for (const id of candidateSpaceIds) {
+    const s = spaceById.get(id);
+    if (isLocalSpace(s)) {
+      verifiedSpaceId = s.id;
+      break;
+    }
+  }
+
+  if (!verifiedSpaceId && exactPane) {
+    verifiedSpaceId = paneSpace(exactPane)?.id ?? null;
+  }
+
+  const pickBestPane = (list) => list.find((p) => p.focused) ?? list[0] ?? null;
+
+  let fallbackPane = null;
+  if (!verifiedSpaceId) {
+    const folderLocalTermPanes = panesList.filter(
+      (p) => Boolean(p.terminal) && isLocalPane(p) && isPathUnderOrEqual(p.cwd, folder)
+    );
+    fallbackPane = pickBestPane(folderLocalTermPanes);
+    if (fallbackPane) {
+      verifiedSpaceId = paneSpace(fallbackPane)?.id ?? null;
+    }
+  }
+
+  if (!verifiedSpaceId) {
+    return {
+      ok: false,
+      error: "No valid local space is available for this launch target.",
+    };
+  }
+
+  let verifiedPane = exactPane ?? fallbackPane;
+  if (!verifiedPane) {
+    const spacePanes = panesList.filter((p) => isLocalPane(p) && paneSpace(p)?.id === verifiedSpaceId);
+    const matchingTermPanes = spacePanes.filter(
+      (p) => Boolean(p.terminal) && isPathUnderOrEqual(p.cwd, folder)
+    );
+    const anyTermPanes = spacePanes.filter((p) => Boolean(p.terminal));
+    verifiedPane = pickBestPane(matchingTermPanes) ?? pickBestPane(anyTermPanes) ?? pickBestPane(spacePanes);
+  }
+
+  const wantRight = requestedPlace !== "tab";
+  if (wantRight && verifiedPane) {
+    return {
+      ok: true,
+      place: "right",
+      spaceId: paneSpace(verifiedPane)?.id ?? verifiedSpaceId,
+      focusPaneId: verifiedPane.pane,
+    };
+  }
+
+  return {
+    ok: true,
+    place: "tab",
+    spaceId: verifiedSpaceId,
+    focusPaneId: null,
+  };
+}
+
 /**
  * Picks a different target engine by default for cross-engine handoff.
  */

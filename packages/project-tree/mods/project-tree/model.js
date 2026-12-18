@@ -94,6 +94,13 @@ function getProbe(probes, machine, cwd) {
   return probes[key] ?? { kind: "pending" };
 }
 
+function getMapEntry(map, machine, p) {
+  if (!map) return null;
+  const key = probeKey(machine, p);
+  if (typeof map.get === "function") return map.get(key) ?? null;
+  return map[key] ?? null;
+}
+
 function normalizeHelperStatus(term, agentByAddress) {
   const agent = agentByAddress.get(term.address);
   if (agent?.status) return agent.status;
@@ -118,11 +125,17 @@ function attachHelpers(panes, terminals, agentByAddress) {
 
   const helpersByPaneTerminal = new Map();
 
-  const walk = (parentAddr, rootPaneTerm, depth, visited) => {
-    const kids = childrenByParent.get(parentAddr) ?? [];
-    for (const kid of kids) {
+  const walk = (parentAddr, rootPaneTerm, depth, visited, ancestorGuides) => {
+    const rawKids = childrenByParent.get(parentAddr) ?? [];
+    const kids = [];
+    for (const kid of rawKids) {
       if (visited.has(kid.address)) continue;
       visited.add(kid.address);
+      kids.push(kid);
+    }
+    for (let i = 0; i < kids.length; i++) {
+      const kid = kids[i];
+      const isLast = i === kids.length - 1;
       if (!helpersByPaneTerminal.has(rootPaneTerm)) helpersByPaneTerminal.set(rootPaneTerm, []);
       helpersByPaneTerminal.get(rootPaneTerm).push({
         address: kid.address,
@@ -132,13 +145,17 @@ function attachHelpers(panes, terminals, agentByAddress) {
         status: normalizeHelperStatus(kid, agentByAddress),
         since: agentByAddress.get(kid.address)?.since ?? null,
         depth,
+        treeGuides: ancestorGuides.slice(),
+        isLast,
       });
-      walk(kid.address, rootPaneTerm, depth + 1, visited);
+      ancestorGuides.push(!isLast);
+      walk(kid.address, rootPaneTerm, depth + 1, visited, ancestorGuides);
+      ancestorGuides.pop();
     }
   };
 
   for (const termAddr of paneByTerminal.keys()) {
-    walk(termAddr, termAddr, 0, new Set([termAddr]));
+    walk(termAddr, termAddr, 0, new Set([termAddr]), []);
   }
 
   return { helpersByPaneTerminal };
@@ -161,6 +178,7 @@ export function buildProjectModel({
   terminals = [],
   agents = [],
   probes = new Map(),
+  aheadBehind = new Map(),
 } = {}) {
   const spaceById = new Map();
   const tabMap = new Map();
@@ -215,6 +233,7 @@ export function buildProjectModel({
       since: agent?.since ?? null,
       pinned: Boolean(agent?.pinned),
       program: p.program ?? agent?.program ?? null,
+      app: p.app ?? agent?.app ?? null,
       title: p.title ?? "",
       name: p.name ?? null,
       label: paneLabel(p, tabInfo),
@@ -280,6 +299,7 @@ export function buildProjectModel({
           branch: null,
           ahead: 0,
           behind: 0,
+          _directAb: null,
           panes: [],
           spaces: [],
           status: null,
@@ -288,8 +308,17 @@ export function buildProjectModel({
         worktreesByKey.set(wtKey, wt);
       }
 
-      if (typeof entry.ahead === "number" && entry.ahead > wt.ahead) wt.ahead = entry.ahead;
-      if (typeof entry.behind === "number" && entry.behind > wt.behind) wt.behind = entry.behind;
+      if (typeof entry.ahead === "number" && typeof entry.behind === "number") {
+        const ts = typeof entry.checkedAt === "number" ? entry.checkedAt : null;
+        if (!wt._directAb || ts === null || wt._directAb.checkedAt === null || ts >= wt._directAb.checkedAt) {
+          wt._directAb = {
+            ahead: entry.ahead,
+            behind: entry.behind,
+            branch: entry.branch ?? null,
+            checkedAt: ts,
+          };
+        }
+      }
 
       wt.panes.push(item);
       if (!tabWorktrees.has(item.tabId)) tabWorktrees.set(item.tabId, new Set());
@@ -337,6 +366,21 @@ export function buildProjectModel({
       const focusedWithBranch = terminalPanes.find((p) => p.focused && p.branch !== null);
       const firstWithBranch = terminalPanes.find((p) => p.branch !== null);
       wt.branch = focusedWithBranch?.branch ?? firstWithBranch?.branch ?? null;
+
+      const ab = getMapEntry(aheadBehind, wt.machine, wt.toplevel) ?? wt._directAb ?? null;
+      delete wt._directAb;
+      if (
+        ab &&
+        typeof ab.ahead === "number" &&
+        typeof ab.behind === "number" &&
+        (!ab.branch || !wt.branch || ab.branch === wt.branch)
+      ) {
+        wt.ahead = ab.ahead;
+        wt.behind = ab.behind;
+      } else {
+        wt.ahead = 0;
+        wt.behind = 0;
+      }
 
       const seenSpaces = new Set();
       wt.spaces = [];
@@ -461,6 +505,16 @@ export function resolveNewTabTarget(
   };
 }
 
+function pickLocalPaneId(worktree) {
+  if (!worktree || worktree.machine) return null;
+  const panes = Array.isArray(worktree.panes) ? worktree.panes : [];
+  const localTerminalPanes = panes.filter(
+    (p) => p && !p.isModPane && !(p.machine ?? null) && typeof p.paneId === "string" && p.paneId.length > 0
+  );
+  const focusedPane = localTerminalPanes.find((p) => p.focused);
+  return focusedPane?.paneId ?? localTerminalPanes[0]?.paneId ?? null;
+}
+
 export function serializeWorktreeTarget(worktree, collapsed = false) {
   return {
     kind: "worktree",
@@ -476,6 +530,7 @@ export function serializeWorktreeTarget(worktree, collapsed = false) {
       linked: Boolean(worktree.linked),
       submodule: Boolean(worktree.submodule),
       paneCount: worktree.panes.length,
+      localPaneId: worktree.localPaneId ?? pickLocalPaneId(worktree),
       spaces: worktree.spaces.map((s) => ({
         id: s.id,
         name: s.name ?? "",
@@ -517,33 +572,6 @@ export function serializePaneTarget(pane, worktree = null) {
   };
 }
 
-function computeHelperTreeMeta(helpers, idx) {
-  const depth = helpers[idx].depth ?? 0;
-  let isLast = true;
-  for (let j = idx + 1; j < helpers.length; j++) {
-    const d = helpers[j].depth ?? 0;
-    if (d < depth) break;
-    if (d === depth) {
-      isLast = false;
-      break;
-    }
-  }
-  const treeGuides = [];
-  for (let lvl = 0; lvl < depth; lvl++) {
-    let hasContinuation = false;
-    for (let j = idx + 1; j < helpers.length; j++) {
-      const d = helpers[j].depth ?? 0;
-      if (d < lvl) break;
-      if (d === lvl) {
-        hasContinuation = true;
-        break;
-      }
-    }
-    treeGuides.push(hasContinuation);
-  }
-  return { treeGuides, isLast };
-}
-
 function worktreeIsActive(wt, focusedPaneId, focusedTerminal) {
   if (!wt || (!focusedPaneId && !focusedTerminal)) return false;
   for (const p of wt.panes) {
@@ -558,9 +586,17 @@ function worktreeIsActive(wt, focusedPaneId, focusedTerminal) {
 
 function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKind, focusedPaneId, focusedTerminal, helpersDefault, helperFolds }) {
   const hasBlocked = pane.helpers.some((h) => h.status === "blocked");
+  const hasFocusedHelper = Boolean(focusedTerminal && pane.helpers.some((h) => h.address === focusedTerminal));
+  const helpersForced = hasBlocked || hasFocusedHelper;
   const userChoice = pane.terminal ? helperFolds?.[pane.terminal] : undefined;
-  const helpersFolded = (userChoice ?? helpersDefault === "folded") && !hasBlocked;
+  const helpersFolded = (userChoice ?? helpersDefault === "folded") && !helpersForced;
   const helperStatus = worstStatus(pane.helpers.map((h) => h.status));
+  const paneFocused =
+    !hasFocusedHelper &&
+    Boolean(
+      (focusedPaneId && pane.paneId === focusedPaneId) ||
+        (!focusedPaneId && focusedTerminal && pane.terminal === focusedTerminal)
+    );
 
   rows.push({
     id: folder ? `other:${pane.paneId}` : worktree ? `pane:${pane.paneId}` : `view:${pane.paneId}`,
@@ -571,27 +607,25 @@ function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKi
     project: project ?? null,
     folder: folder ?? null,
     probeKind: probeKind ?? null,
-    focused: Boolean(focusedPaneId && pane.paneId === focusedPaneId),
+    focused: paneFocused,
     canAddTab: false,
     helpersCount: pane.helpers.length,
     helpersFolded,
-    helpersForced: hasBlocked,
+    helpersForced,
     helperStatus,
     menuTarget: !pane.isModPane ? serializePaneTarget(pane, worktree) : null,
   });
 
   if (pane.helpers.length > 0 && !helpersFolded) {
-    for (let idx = 0; idx < pane.helpers.length; idx++) {
-      const helper = pane.helpers[idx];
-      const { treeGuides, isLast } = computeHelperTreeMeta(pane.helpers, idx);
+    for (const helper of pane.helpers) {
       rows.push({
         id: `helper:${pane.paneId}:${helper.address}`,
         kind: "helper",
         indent,
         helper,
         parentPane: pane,
-        treeGuides,
-        isLast,
+        treeGuides: helper.treeGuides ?? [],
+        isLast: helper.isLast ?? true,
         focused: Boolean(focusedTerminal && helper.address === focusedTerminal),
         canAddTab: false,
         menuTarget: null,
@@ -603,6 +637,7 @@ function appendPaneRows(rows, pane, { indent, worktree, project, folder, probeKi
 function panesNeedReveal(panes, focusedPaneId, focusedTerminal) {
   for (const p of panes) {
     if (focusedPaneId && p.paneId === focusedPaneId) return true;
+    if (focusedTerminal && p.terminal === focusedTerminal) return true;
     for (const h of p.helpers) {
       if (h.status === "blocked") return true;
       if (focusedTerminal && h.address === focusedTerminal) return true;
@@ -872,7 +907,7 @@ export function buildRailItems(model, focusedPaneId = null) {
       id: "rail:other-folders",
       kind: "other-folders",
       abbr: "~",
-      status: worstStatus(panes.map((p) => p.status)),
+      status: worstStatus(statusesOfPanes(panes)),
       paneCount: panes.length,
       active: panes.some((p) => p.paneId === focusedPaneId),
       jumpPaneId: pickJumpPane(panes, focusedPaneId),
@@ -885,7 +920,7 @@ export function buildRailItems(model, focusedPaneId = null) {
       id: "rail:other-views",
       kind: "other-views",
       abbr: "◈",
-      status: worstStatus(model.otherViews.map((p) => p.status)),
+      status: worstStatus(statusesOfPanes(model.otherViews)),
       paneCount: model.otherViews.length,
       active: model.otherViews.some((p) => p.paneId === focusedPaneId),
       jumpPaneId: pickJumpPane(model.otherViews, focusedPaneId),

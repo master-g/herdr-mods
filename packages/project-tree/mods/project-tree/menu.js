@@ -23,7 +23,7 @@ function buildWorktreeMenuItems(wt, { activeSpaceId, liveSpaces, liveMachines })
   const tabTarget = resolveNewTabTarget(wt, activeSpaceId, { liveSpaces, liveMachines });
   if (tabTarget.kind === "direct") {
     items.push({
-      id: "new-tab",
+      id: `new-tab:${tabTarget.spaceId}`,
       label: "New tab here",
       sublabel: tabTarget.spaceName ? `in ${tabTarget.spaceName}` : null,
       tooltip: null,
@@ -39,7 +39,7 @@ function buildWorktreeMenuItems(wt, { activeSpaceId, liveSpaces, liveMachines })
   } else if (tabTarget.kind === "pick") {
     for (const s of tabTarget.spaces) {
       items.push({
-        id: `new-tab-${s.id}`,
+        id: `new-tab:${s.id}`,
         label: `New tab in ${s.name || s.id}`,
         sublabel: s.machine ?? null,
         tooltip: null,
@@ -66,15 +66,33 @@ function buildWorktreeMenuItems(wt, { activeSpaceId, liveSpaces, liveMachines })
     });
   }
 
-  const launchSpaceId = tabTarget.kind === "direct" ? tabTarget.spaceId : activeSpaceId;
-  const canLaunchLocal = !isRemote && Boolean(wt.toplevel);
+  const localSpaceId =
+    !isRemote && tabTarget.kind === "direct"
+      ? tabTarget.spaceId
+      : !isRemote && tabTarget.kind === "pick"
+        ? (tabTarget.spaces[0]?.id ?? null)
+        : null;
+  const candidateSpaces =
+    !isRemote && tabTarget.kind === "direct"
+      ? [{ id: tabTarget.spaceId, name: tabTarget.spaceName ?? "", machine: null }]
+      : !isRemote && tabTarget.kind === "pick"
+        ? tabTarget.spaces
+        : [];
+  const canLaunchLocal = !isRemote && Boolean(wt.toplevel) && Boolean(localSpaceId);
+  const launchDisabledReason = isRemote
+    ? `Remote (${wt.machine}) not supported`
+    : !wt.toplevel
+      ? "No local folder for this worktree"
+      : tabTarget.kind === "disabled"
+        ? tabTarget.reason
+        : null;
   items.push({
     id: "launch-agent",
     label: "Launch agent…",
-    sublabel: isRemote ? `Remote (${wt.machine}) not supported` : "Claude, Codex, Agy or Shell",
+    sublabel: launchDisabledReason ?? "Claude, Codex, Agy or Shell",
     tooltip: isRemote
       ? `Quick launch only supports local folders (${wt.machine})`
-      : "Choose an agent preset and open beside or in a new tab",
+      : launchDisabledReason ?? "Choose an agent preset and open beside or in a new tab",
     icon: "terminal",
     disabled: !canLaunchLocal,
     separated: false,
@@ -90,9 +108,11 @@ function buildWorktreeMenuItems(wt, { activeSpaceId, liveSpaces, liveMachines })
               role: "dialog",
               mode: "launch",
               target: {
+                paneId: wt.localPaneId ?? null,
                 cwd: wt.toplevel,
                 branch: wt.branch ?? null,
-                spaceId: launchSpaceId ?? null,
+                spaceId: localSpaceId,
+                candidateSpaces,
                 label: wt.wtName ?? wt.repoName ?? null,
                 machine: null,
               },
@@ -198,6 +218,11 @@ export function buildMenuItems(
     const isRemote = Boolean(pane.machine);
     const hasLocalCwd = !isRemote && Boolean(pane.cwd);
     const canHandoff = hasLocalCwd && Boolean(pane.terminal) && !pane.isModPane;
+    const activeLocalSpaceId =
+      activeSpaceId && (!liveSpaces || liveSpaces.some((s) => s.id === activeSpaceId && (s.machine ?? null) === null))
+        ? activeSpaceId
+        : null;
+    const paneLocalSpaceId = !isRemote ? (pane.spaceId ?? activeLocalSpaceId ?? null) : null;
     const handoffReason = isRemote
       ? `Remote (${pane.machine}) handoff not supported`
       : !pane.cwd
@@ -235,7 +260,7 @@ export function buildMenuItems(
                     app: pane.app ?? null,
                     title: pane.title ?? null,
                     label: pane.label ?? null,
-                    spaceId: pane.spaceId ?? activeSpaceId ?? null,
+                    spaceId: paneLocalSpaceId,
                     machine: null,
                   },
                 },
@@ -269,7 +294,7 @@ export function buildMenuItems(
                     terminal: pane.terminal,
                     cwd: pane.cwd,
                     branch: pane.branch ?? null,
-                    spaceId: pane.spaceId ?? activeSpaceId ?? null,
+                    spaceId: paneLocalSpaceId,
                     label: pane.label ?? null,
                     machine: null,
                   },
@@ -336,7 +361,7 @@ export function buildMenuItems(
       const name = live?.name ?? s.name ?? s.id;
       const machine = live?.machine ?? s.machine ?? null;
       return {
-        id: `new-tab-${s.id}`,
+        id: `new-tab:${s.id}`,
         label: `New tab in ${name}`,
         icon: "plus",
         disabled: false,
@@ -389,6 +414,15 @@ export class ProjectMenu {
     if (!item || item.disabled || !item.action) return;
     const liveItem = this.items().find((candidate) => candidate.id === item.id);
     if (!liveItem || liveItem.disabled || !liveItem.action) return;
+    if (
+      item.action.type === "run" &&
+      item.action.command === "tab.new" &&
+      (liveItem.action.type !== "run" ||
+        liveItem.action.command !== "tab.new" ||
+        liveItem.action.args?.space !== item.action.args?.space)
+    ) {
+      return;
+    }
 
     const overlayId = this.ui.props()?.overlay;
     if (overlayId) this.ui.closeOverlay(overlayId);

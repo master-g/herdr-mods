@@ -24,6 +24,7 @@ import {
   DEFAULT_PRESETS,
   buildLaunchCommand,
   pickDefaultTargetPreset,
+  resolveLiveLaunchPlan,
 } from "./presets.js";
 import {
   buildHandoffFilename,
@@ -444,6 +445,16 @@ export default class AgentHandoff extends View {
       return;
     }
 
+    const prePlan = resolveLiveLaunchPlan({ ...this.target, cwd: folder }, this.place, {
+      liveSpaces: spaces(),
+      livePanes: panes(),
+    });
+    if (!prePlan.ok) {
+      this.submitError = prePlan.error;
+      cx.notify();
+      return;
+    }
+
     this.submitting = true;
     this.submitError = null;
     cx.notify();
@@ -483,22 +494,25 @@ export default class AgentHandoff extends View {
           });
         }
 
+        const plan = resolveLiveLaunchPlan({ ...this.target, cwd: folder }, this.place, {
+          liveSpaces: spaces(),
+          livePanes: panes(),
+        });
+        if (!plan.ok) {
+          throw new Error(plan.error);
+        }
+
         const launch = buildLaunchCommand(preset, {
           folder,
-          place: this.place,
-          spaceId: this.target.spaceId,
+          place: plan.place,
+          spaceId: plan.spaceId,
           model: this.selectedModel,
           effort: this.selectedEffort,
           initialPrompt,
         });
 
-        if (
-          this.place === "right" &&
-          typeof this.target.paneId === "string" &&
-          this.target.paneId &&
-          panes().some((p) => p.pane === this.target.paneId)
-        ) {
-          run("pane.focus", { pane: this.target.paneId });
+        if (plan.place === "right" && plan.focusPaneId) {
+          run("pane.focus", { pane: plan.focusPaneId });
         }
 
         run(launch.command, launch.args);

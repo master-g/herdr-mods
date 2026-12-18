@@ -709,3 +709,282 @@ test("helper rows carry exact treeGuides and isLast for multi-sibling and nested
     ]
   );
 });
+
+test("P1-1 regression: local worktree Launch agent never leaks remote activeSpaceId and supplies local spaceId + localPaneId", () => {
+  const spaces = [
+    { id: "a", name: "Alpha", machine: null, active: false, tabs: [{ id: "ta", index: 1, name: "1", named: false }] },
+    { id: "b", name: "Beta", machine: null, active: false, tabs: [{ id: "tb", index: 1, name: "1", named: false }] },
+    { id: "box/r", name: "Remote", machine: "box", active: true, tabs: [{ id: "tr", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [
+    makePane({ pane: "pa", terminal: "term-a", tab: "ta", cwd: "/x", branch: "main" }),
+    makePane({ pane: "pb", terminal: "term-b", tab: "tb", cwd: "/x/y", branch: "main" }),
+  ];
+  const probes = new Map([
+    [probeKey(null, "/x"), gitProbe("/x", "/x/.git")],
+    [probeKey(null, "/x/y"), gitProbe("/x", "/x/.git")],
+  ]);
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  const [row] = flattenTreeRows(model, { focusedPaneId: "pb" });
+  const items = buildMenuItems(row.menuTarget, {
+    activeSpaceId: "box/r",
+    liveSpaces: spaces,
+    liveMachines: [
+      { name: null, layout: "ready" },
+      { name: "box", layout: "ready" },
+    ],
+  });
+
+  const launch = items.find((i) => i.id === "launch-agent");
+  assert.equal(launch.disabled, false);
+  const target = launch.action.spec.props.target;
+  assert.notEqual(target.spaceId, "box/r");
+  assert.equal(target.spaceId, "a");
+  assert.equal(target.paneId, "pa");
+  assert.deepEqual(
+    target.candidateSpaces.map((s) => s.id),
+    ["a", "b"]
+  );
+
+  // When no live local space remains, Launch agent is disabled cleanly
+  const noLocalItems = buildMenuItems(row.menuTarget, {
+    activeSpaceId: "box/r",
+    liveSpaces: [spaces[2]],
+    liveMachines: [
+      { name: null, layout: "ready" },
+      { name: "box", layout: "ready" },
+    ],
+  });
+  assert.equal(noLocalItems.find((i) => i.id === "launch-agent").disabled, true);
+});
+
+test("P1-4 regression: atomic aheadBehind map avoids cross-max phantom pairs and invalidates on branch mismatch", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [
+    makePane({ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/x", branch: "main" }),
+    makePane({ pane: "p2", terminal: "t2", tab: "tab1", cwd: "/x/y", branch: "main", focused: true }),
+  ];
+  // Direct legacy probe entries with (3,0) then (0,2) must NEVER cross-max to (3,2)
+  const legacyProbes = new Map([
+    [probeKey(null, "/x"), { ...gitProbe("/x", "/x/.git"), ahead: 3, behind: 0 }],
+    [probeKey(null, "/x/y"), { ...gitProbe("/x", "/x/.git"), ahead: 0, behind: 2 }],
+  ]);
+  const legacyModel = buildProjectModel({ spaces, panes, probes: legacyProbes });
+  assert.equal(legacyModel.projects[0].worktrees[0].ahead, 0);
+  assert.equal(legacyModel.projects[0].worktrees[0].behind, 2);
+
+  // Separate atomic aheadBehind map matching branch -> exposes exact counts
+  const probes = new Map([
+    [probeKey(null, "/x"), gitProbe("/x", "/x/.git")],
+    [probeKey(null, "/x/y"), gitProbe("/x", "/x/.git")],
+  ]);
+  const abMatch = new Map([[probeKey(null, "/x"), { ahead: 4, behind: 1, branch: "main" }]]);
+  const modelMatch = buildProjectModel({ spaces, panes, probes, aheadBehind: abMatch });
+  assert.equal(modelMatch.projects[0].worktrees[0].ahead, 4);
+  assert.equal(modelMatch.projects[0].worktrees[0].behind, 1);
+
+  // Branch switched to feat/new before AB refreshes -> stale counts immediately invalidated
+  const panesSwitched = [
+    makePane({ pane: "p1", terminal: "t1", tab: "tab1", cwd: "/x", branch: "feat/new" }),
+    makePane({ pane: "p2", terminal: "t2", tab: "tab1", cwd: "/x/y", branch: "feat/new", focused: true }),
+  ];
+  const modelSwitched = buildProjectModel({ spaces, panes: panesSwitched, probes, aheadBehind: abMatch });
+  assert.equal(modelSwitched.projects[0].worktrees[0].ahead, 0);
+  assert.equal(modelSwitched.projects[0].worktrees[0].behind, 0);
+});
+
+test("P2-5 regression: stale new-tab menu item cannot silently switch target space on execute()", () => {
+  const wtTarget = serializeWorktreeTarget({
+    key: "wt-ab",
+    toplevel: "/x",
+    machine: null,
+    repoName: "app",
+    wtName: "app",
+    branch: "main",
+    linked: false,
+    submodule: false,
+    panes: [{ paneId: "pa" }],
+    spaces: [
+      { id: "a", name: "Alpha", active: true, machine: null },
+      { id: "b", name: "Beta", active: false, machine: null },
+    ],
+  });
+
+  let activeId = "a";
+  const ran = [];
+  const menu = new ProjectMenu(
+    { target: wtTarget },
+    { focus_handle: () => ({ focus: () => {}, release: () => {} }) },
+    {
+      spaces: () => [
+        { id: "a", name: "Alpha", active: activeId === "a", machine: null },
+        { id: "b", name: "Beta", active: activeId === "b", machine: null },
+      ],
+      machines: () => [{ name: null, layout: "ready" }],
+      props: () => ({ overlay: "ov-stale" }),
+      run: (cmd, args) => ran.push({ cmd, args }),
+      openOverlay: () => {},
+      closeOverlay: () => {},
+      toggleCollapse: () => {},
+    }
+  );
+
+  const itemsAtA = menu.items();
+  const newTabA = itemsAtA.find((i) => i.id === "new-tab:a");
+  assert.ok(newTabA);
+  assert.equal(newTabA.action.args.space, "a");
+
+  // Active space changes to b before stale item for a is executed
+  activeId = "b";
+  menu.execute(newTabA);
+  assert.equal(ran.length, 0);
+});
+
+test("P2-6 regression: buildProjectModel -> flattenTreeRows -> buildMenuItems preserves pane.app end-to-end", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [
+    makePane({
+      pane: "p-codex",
+      terminal: "t-codex",
+      tab: "tab1",
+      cwd: "/repos/app",
+      branch: "main",
+      app: "codex",
+      title: "task",
+      program: { key: "shell", name: "zsh", icon: null, tint: true, shell: true, agent: false },
+    }),
+  ];
+  const probes = new Map([[probeKey(null, "/repos/app"), gitProbe("/repos/app", "/repos/app/.git")]]);
+
+  const model = buildProjectModel({ spaces, panes, probes });
+  const rows = flattenTreeRows(model);
+  const paneRow = rows.find((r) => r.kind === "pane" && r.pane.paneId === "p-codex");
+  assert.equal(paneRow.pane.app, "codex");
+  assert.equal(paneRow.menuTarget.pane.app, "codex");
+
+  const menuItems = buildMenuItems(paneRow.menuTarget, { activeSpaceId: "s1", liveSpaces: spaces });
+  const handoff = menuItems.find((i) => i.id === "handoff-pane");
+  assert.equal(handoff.action.spec.props.target.app, "codex");
+});
+
+test("P2-7 regression: focusedTerminal-only focus reveals collapsed ancestors and unfolds focused non-blocked helper", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [makePane({ pane: "pa", terminal: "ta", tab: "tab1", cwd: "/repos/app", branch: "main" })];
+  const terminals = [
+    { address: "ta", state: "live", parent: null, name: "Lead" },
+    { address: "th", state: "live", parent: "ta", name: "Worker", status: "working" },
+  ];
+  const probes = new Map([[probeKey(null, "/repos/app"), gitProbe("/repos/app", "/repos/app/.git")]]);
+
+  const model = buildProjectModel({ spaces, panes, terminals, probes });
+  const projKey = model.projects[0].key;
+  const collapsed = new Set([projKey]);
+  const helperFolds = { ta: true };
+
+  // Terminal-only focus on parent terminal ta reveals collapsed project and focuses pane row
+  const rowsTermOnly = flattenTreeRows(model, {
+    focusedPaneId: null,
+    focusedTerminal: "ta",
+    collapsed,
+    helpersDefault: "folded",
+    helperFolds,
+  });
+  assert.equal(rowsTermOnly[0].collapsed, false);
+  assert.equal(rowsTermOnly[0].active, true);
+  assert.equal(rowsTermOnly.find((r) => r.kind === "pane")?.focused, true);
+
+  // Focusing non-blocked helper th unfolds helpers temporarily without mutating helperFolds
+  const rowsHelperFocus = flattenTreeRows(model, {
+    focusedPaneId: "pa",
+    focusedTerminal: "th",
+    collapsed,
+    helpersDefault: "folded",
+    helperFolds,
+  });
+  const paneRow = rowsHelperFocus.find((r) => r.kind === "pane");
+  const helperRow = rowsHelperFocus.find((r) => r.kind === "helper" && r.helper.address === "th");
+  assert.equal(paneRow.helpersFolded, false);
+  assert.equal(paneRow.helpersForced, true);
+  // When both parent pane and child helper are focused, focus highlights the helper receiving input
+  assert.equal(paneRow.focused, false);
+  assert.equal(helperRow.focused, true);
+  assert.equal(helperFolds.ta, true);
+  assert.equal(collapsed.has(projKey), true);
+});
+
+test("P2-8 regression: buildRailItems surfaces blocked helper status on other-folders and other-views", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "t1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [
+    makePane({ pane: "p-dir1", terminal: "t-dir1", tab: "t1", cwd: "/tmp/a", status: null }),
+    makePane({ pane: "p-dir2", terminal: "t-dir2", tab: "t1", cwd: "/tmp/b", status: null }),
+    makePane({ pane: "p-view", terminal: "t-view", tab: "t1", cwd: null, branch: null, status: null }),
+  ];
+  const terminals = [
+    { address: "t-dir2", state: "live", parent: null },
+    { address: "t-dir2-h", state: "live", parent: "t-dir2", status: "blocked" },
+    { address: "t-view", state: "live", parent: null },
+    { address: "t-view-h", state: "live", parent: "t-view", status: "blocked" },
+  ];
+  const probes = new Map([
+    [probeKey(null, "/tmp/a"), { kind: "non-git" }],
+    [probeKey(null, "/tmp/b"), { kind: "non-git" }],
+  ]);
+
+  const model = buildProjectModel({ spaces, panes, terminals, probes });
+  const rail = buildRailItems(model, null);
+  const otherFolders = rail.find((r) => r.kind === "other-folders");
+  const otherViews = rail.find((r) => r.kind === "other-views");
+  assert.equal(otherFolders.status, "blocked");
+  assert.equal(otherFolders.jumpPaneId, "p-dir2");
+  assert.equal(otherViews.status, "blocked");
+  assert.equal(otherViews.jumpPaneId, "p-view");
+});
+
+test("P2-10 regression: deep 200-node helper chain computes exact treeGuides/isLast in linear DFS without suffix scanning", () => {
+  const spaces = [
+    { id: "s1", name: "personal", machine: null, active: true, tabs: [{ id: "tab1", index: 1, name: "1", named: false }] },
+  ];
+  const panes = [makePane({ pane: "p-root", terminal: "t-root", tab: "tab1", cwd: "/repos/app" })];
+  const terminals = [{ address: "t-root", state: "live", parent: null }];
+  for (let i = 0; i < 200; i++) {
+    terminals.push({
+      address: `h-${i}`,
+      state: "live",
+      parent: i === 0 ? "t-root" : `h-${i - 1}`,
+      status: "working",
+    });
+  }
+  const probes = new Map([[probeKey(null, "/repos/app"), gitProbe("/repos/app", "/repos/app/.git")]]);
+
+  const model = buildProjectModel({ spaces, panes, terminals, probes });
+  // Ensure flattenTreeRows does not re-scan depth getters
+  let depthReads = 0;
+  for (const h of model.projects[0].worktrees[0].panes[0].helpers) {
+    const val = h.depth;
+    Object.defineProperty(h, "depth", {
+      get() {
+        depthReads += 1;
+        return val;
+      },
+      enumerable: true,
+    });
+  }
+
+  const helperRows = flattenTreeRows(model).filter((r) => r.kind === "helper");
+  assert.equal(helperRows.length, 200);
+  assert.equal(depthReads, 0);
+  assert.deepEqual(helperRows[0].treeGuides, []);
+  assert.equal(helperRows[0].isLast, true);
+  assert.equal(helperRows[199].treeGuides.length, 199);
+  assert.equal(helperRows[199].treeGuides.every((g) => g === false), true);
+  assert.equal(helperRows[199].isLast, true);
+});

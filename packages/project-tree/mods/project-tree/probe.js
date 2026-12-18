@@ -61,37 +61,6 @@ export function classifyGitPaths(rawToplevel, rawCommonDir) {
 export function buildBatchScript() {
   return [
     "nl='\n'",
-    "tab='\t'",
-    'emit_ok() {',
-    '  ab_status=OK',
-    '  ab_x=$(LC_ALL=C git -C "$2" --no-optional-locks -c core.fsmonitor=false rev-list --left-right --count HEAD...@{u} 2>/dev/null; s=$?; printf x; exit "$s")',
-    '  if [ "$?" -eq 0 ]; then',
-    '    ab=${ab_x%x}',
-    '    ab=${ab%"$nl"}',
-    '    ab_a=""',
-    '    ab_b=""',
-    '    case "$ab" in',
-    '      *"$tab"*)',
-    '        ab_a=${ab%%"$tab"*}',
-    '        ab_b=${ab##*"$tab"}',
-    '        ;;',
-    '      *" "*)',
-    '        ab_a=${ab%%" "*}',
-    '        ab_b=${ab##*" "}',
-    '        ;;',
-    '    esac',
-    '    case "$ab_a:$ab_b" in',
-    '      :*|*:|*:*:*) ;;',
-    '      *[!0-9:]*) ;;',
-    '      *)',
-    '        if [ "$ab_a" -gt 0 ] || [ "$ab_b" -gt 0 ]; then',
-    '          ab_status="OK:${ab_a}:${ab_b}"',
-    '        fi',
-    '        ;;',
-    '    esac',
-    '  fi',
-    '  printf "%d\\0%s\\0%s\\0%s\\0" "$1" "$ab_status" "$3" "$4"',
-    '}',
     'is_pf_echo() {',
     '  case "$1" in',
     '    --path-format=absolute|--path-format=absolute"$nl"*) return 0 ;;',
@@ -105,7 +74,7 @@ export function buildBatchScript() {
     '  esac',
     '}',
     'resolve_abs() {',
-    '  out_x=$( (cd "$1" && cd "$2" && pwd -P) 2>/dev/null; s=$?; printf x; exit "$s" )',
+    '  out_x=$( (CDPATH= cd "$1" >/dev/null && CDPATH= cd "$2" >/dev/null && pwd -P) 2>/dev/null; s=$?; printf x; exit "$s" )',
     '  s=$?',
     '  if [ "$s" -ne 0 ]; then return 1; fi',
     '  out=${out_x%x}',
@@ -155,7 +124,7 @@ export function buildBatchScript() {
     '        *) cst=1 ;;',
     '      esac',
     '      if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
-    '        emit_ok "$i" "$d" "$top" "$common"',
+    '        printf "%d\\0OK\\0%s\\0%s\\0" "$i" "$top" "$common"',
     '      else',
     '        run_git_err "$d"',
     '        if is_not_repo "$GIT_ERR"; then',
@@ -193,7 +162,7 @@ export function buildBatchScript() {
     '          *) cst=1 ;;',
     '        esac',
     '        if [ "$cst" -eq 0 ] && [ -n "$common" ]; then',
-    '          emit_ok "$i" "$d" "$top" "$common"',
+    '          printf "%d\\0OK\\0%s\\0%s\\0" "$i" "$top" "$common"',
     '        else',
     '          run_git_err "$d"',
     '          if is_not_repo "$GIT_ERR"; then',
@@ -208,6 +177,102 @@ export function buildBatchScript() {
     '  i=$((i + 1))',
     'done',
   ].join("\n");
+}
+
+export function buildAheadBehindScript() {
+  return [
+    "nl='\n'",
+    "tab='\t'",
+    'has_git=0',
+    'if command -v git >/dev/null 2>&1; then has_git=1; fi',
+    'i=0',
+    'for d in "$@"; do',
+    '  if [ "$has_git" -eq 0 ] || [ ! -d "$d" ]; then',
+    '    printf "%d\\0NONE\\0\\0\\0" "$i"',
+    '  else',
+    '    br_x=$(LC_ALL=C git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-parse --abbrev-ref HEAD 2>/dev/null; s=$?; printf x; exit "$s")',
+    '    bst=$?',
+    '    br=${br_x%x}',
+    '    br=${br%"$nl"}',
+    '    if [ "$bst" -ne 0 ] || [ "$br" = "HEAD" ]; then',
+    '      br=""',
+    '    fi',
+    '    if [ -z "$br" ]; then',
+    '      printf "%d\\0NONE\\0\\0\\0" "$i"',
+    '    else',
+    '      ab_x=$(LC_ALL=C git -C "$d" --no-optional-locks -c core.fsmonitor=false rev-list --left-right --count HEAD...@{u} 2>/dev/null; s=$?; printf x; exit "$s")',
+    '      ast=$?',
+    '      if [ "$ast" -eq 0 ]; then',
+    '        ab=${ab_x%x}',
+    '        ab=${ab%"$nl"}',
+    '        ab_a=""',
+    '        ab_b=""',
+    '        case "$ab" in',
+    '          *"$tab"*)',
+    '            ab_a=${ab%%"$tab"*}',
+    '            ab_b=${ab##*"$tab"}',
+    '            ;;',
+    '          *" "*)',
+    '            ab_a=${ab%%" "*}',
+    '            ab_b=${ab##*" "}',
+    '            ;;',
+    '        esac',
+    '        case "$ab_a:$ab_b" in',
+    '          :*|*:|*:*:*) printf "%d\\0NONE\\0%s\\0\\0" "$i" "$br" ;;',
+    '          *[!0-9:]*) printf "%d\\0NONE\\0%s\\0\\0" "$i" "$br" ;;',
+    '          *)',
+    '            if [ "$ab_a" -gt 0 ] || [ "$ab_b" -gt 0 ]; then',
+    '              printf "%d\\0OK\\0%s\\0%s:%s\\0" "$i" "$br" "$ab_a" "$ab_b"',
+    '            else',
+    '              printf "%d\\0NONE\\0%s\\0\\0" "$i" "$br"',
+    '            fi',
+    '            ;;',
+    '        esac',
+    '      else',
+    '        printf "%d\\0NONE\\0%s\\0\\0" "$i" "$br"',
+    '      fi',
+    '    fi',
+    '  fi',
+    '  i=$((i + 1))',
+    'done',
+  ].join("\n");
+}
+
+export function parseAheadBehindStdout(toplevels, stdout) {
+  const results = new Map();
+  if (typeof stdout !== "string" || stdout.length === 0) return results;
+
+  const parts = stdout.split("\0");
+  const completeFieldCount = stdout.endsWith("\0") ? parts.length - 1 : parts.length - (parts.length % 4 || 4);
+  for (let i = 0; i + 3 < completeFieldCount; i += 4) {
+    const idxStr = parts[i];
+    if (!/^\d+$/.test(idxStr)) continue;
+    const idx = Number(idxStr);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= toplevels.length) continue;
+
+    const toplevel = toplevels[idx];
+    const status = parts[i + 1];
+    const branch = parts[i + 2] || null;
+    const counts = parts[i + 3];
+
+    if (status === "OK") {
+      const m = /^(\d+):(\d+)$/.exec(counts);
+      if (m) {
+        results.set(toplevel, {
+          ahead: Number(m[1]),
+          behind: Number(m[2]),
+          branch,
+        });
+      }
+    } else if (status === "NONE") {
+      results.set(toplevel, {
+        ahead: 0,
+        behind: 0,
+        branch,
+      });
+    }
+  }
+  return results;
 }
 
 export function parseBatchStdout(cwds, stdout) {
@@ -259,6 +324,7 @@ export function parseBatchStdout(cwds, stdout) {
 }
 
 const DEFAULT_TIMEOUT_MS = 5000;
+const DEFAULT_AB_TIMEOUT_MS = 3000;
 const DEFAULT_RETRY_BACKOFF_MS = 10000;
 const DEFAULT_STALE_MS = 60000;
 
@@ -269,6 +335,7 @@ export class ProbeManager {
     onUpdate = () => {},
     canProbeFn = () => true,
     timeoutMs = DEFAULT_TIMEOUT_MS,
+    abTimeoutMs = DEFAULT_AB_TIMEOUT_MS,
     retryBackoffMs = DEFAULT_RETRY_BACKOFF_MS,
     staleMs = DEFAULT_STALE_MS,
   }) {
@@ -277,19 +344,27 @@ export class ProbeManager {
     this.onUpdate = onUpdate;
     this.canProbeFn = canProbeFn;
     this.timeoutMs = timeoutMs;
+    this.abTimeoutMs = abTimeoutMs;
     this.retryBackoffMs = retryBackoffMs;
     this.staleMs = staleMs;
 
     this.cache = new Map();
     this.entries = new Map();
+    this.abCache = new Map();
+    this.abEntries = new Map();
     this.machines = new Map();
     this.paused = false;
     this.disposed = false;
     this.script = buildBatchScript();
+    this.abScript = buildAheadBehindScript();
   }
 
   get(machine, cwd) {
     return this.entries.get(probeKey(machine, cwd)) ?? { kind: "pending" };
+  }
+
+  getAheadBehind(machine, toplevel) {
+    return this.abEntries.get(probeKey(machine, toplevel)) ?? null;
   }
 
   _machineState(machine) {
@@ -304,6 +379,12 @@ export class ProbeManager {
         dirty: false,
         forceRefresh: false,
         pendingCwds: new Set(),
+        abInFlight: false,
+        abInFlightVersion: 0,
+        abVersion: 0,
+        abDirty: false,
+        abForceRefresh: false,
+        pendingToplevels: new Set(),
       };
       this.machines.set(key, state);
     }
@@ -315,6 +396,14 @@ export class ProbeManager {
     const rec = this.cache.get(probeKey(machine, cwd));
     if (!rec || rec.entry.kind === "pending") return true;
     if (rec.entry.kind === "unavailable") return now >= rec.retryAfter;
+    if (rec.retryAfter > 0) return now >= rec.retryAfter;
+    return now - rec.checkedAt >= this.staleMs;
+  }
+
+  _needsAbProbe(machine, toplevel, now, force) {
+    if (force) return true;
+    const rec = this.abCache.get(probeKey(machine, toplevel));
+    if (!rec) return true;
     if (rec.retryAfter > 0) return now >= rec.retryAfter;
     return now - rec.checkedAt >= this.staleMs;
   }
@@ -352,6 +441,12 @@ export class ProbeManager {
         if (state.inFlight) {
           state.version += 1;
         }
+        state.pendingToplevels.clear();
+        state.abDirty = false;
+        state.abForceRefresh = false;
+        if (state.abInFlight) {
+          state.abVersion += 1;
+        }
       }
     }
 
@@ -375,6 +470,61 @@ export class ProbeManager {
         state.dirty = true;
       } else {
         this._runMachine(machine, state, execOverride);
+      }
+    }
+
+    const abByMachine = new Map();
+    const activeAbKeys = new Set();
+    for (const [machine, cwds] of byMachine) {
+      for (const cwd of cwds) {
+        const entry = this.entries.get(probeKey(machine, cwd));
+        if (entry?.kind === "git" && entry.toplevel) {
+          const abKey = probeKey(machine, entry.toplevel);
+          activeAbKeys.add(abKey);
+          if (!abByMachine.has(machine)) abByMachine.set(machine, new Set());
+          abByMachine.get(machine).add(entry.toplevel);
+        }
+      }
+    }
+
+    for (const key of [...this.abCache.keys()]) {
+      if (!activeAbKeys.has(key)) this.abCache.delete(key);
+    }
+    for (const key of [...this.abEntries.keys()]) {
+      if (!activeAbKeys.has(key)) this.abEntries.delete(key);
+    }
+
+    for (const [machine, state] of this.machines) {
+      if (!abByMachine.has(machine)) {
+        state.pendingToplevels.clear();
+        state.abDirty = false;
+        state.abForceRefresh = false;
+        if (state.abInFlight) {
+          state.abVersion += 1;
+        }
+      }
+    }
+
+    for (const [machine, toplevels] of abByMachine) {
+      const state = this._machineState(machine);
+      state.pendingToplevels = toplevels;
+      if (force) state.abForceRefresh = true;
+
+      let shouldRunAb = state.abDirty;
+      if (!shouldRunAb) {
+        for (const tl of toplevels) {
+          if (this._needsAbProbe(machine, tl, now, state.abForceRefresh)) {
+            shouldRunAb = true;
+            break;
+          }
+        }
+      }
+      if (!shouldRunAb) continue;
+
+      if (state.abInFlight) {
+        state.abDirty = true;
+      } else {
+        this._runMachineAb(machine, state, execOverride);
       }
     }
   }
@@ -424,6 +574,44 @@ export class ProbeManager {
     );
   }
 
+  _runMachineAb(machine, state, execOverride) {
+    if (this.disposed || this.paused || !this.canProbeFn() || state.abInFlight) return;
+    const now = this.nowFn();
+    const force = state.abForceRefresh;
+    const toplevelsToProbe = [...state.pendingToplevels]
+      .filter((tl) => this._needsAbProbe(machine, tl, now, force))
+      .sort();
+
+    if (toplevelsToProbe.length === 0) {
+      state.abDirty = false;
+      state.abForceRefresh = false;
+      return;
+    }
+
+    state.abInFlight = true;
+    state.abDirty = false;
+    state.abForceRefresh = false;
+    const runVersion = ++state.abVersion;
+    state.abInFlightVersion = runVersion;
+
+    const runner = execOverride ?? this.execFn;
+    let pending;
+    try {
+      pending = Promise.resolve(
+        runner("sh", ["-c", this.abScript, "_", ...toplevelsToProbe], {
+          on: machine,
+          timeout: this.abTimeoutMs,
+        })
+      );
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    pending.then(
+      (result) => this._handleAbResult(machine, state, runVersion, toplevelsToProbe, result, null),
+      (error) => this._handleAbResult(machine, state, runVersion, toplevelsToProbe, null, error)
+    );
+  }
+
   _handleResult(machine, state, runVersion, cwdsToProbe, result, error) {
     if (state.inFlightVersion === runVersion) {
       state.inFlight = false;
@@ -467,6 +655,47 @@ export class ProbeManager {
     this.onUpdate();
   }
 
+  _handleAbResult(machine, state, runVersion, toplevelsToProbe, result, error) {
+    if (state.abInFlightVersion === runVersion) {
+      state.abInFlight = false;
+    }
+
+    if (this.disposed || this.paused || !this.canProbeFn() || state.abVersion !== runVersion) {
+      return;
+    }
+
+    const now = this.nowFn();
+    if (!error) {
+      const { code, stdout } = result ?? {};
+      if (code === 0 && typeof stdout === "string") {
+        const parsed = parseAheadBehindStdout(toplevelsToProbe, stdout);
+        for (const tl of toplevelsToProbe) {
+          if (!state.pendingToplevels.has(tl)) continue;
+          const key = probeKey(machine, tl);
+          if (parsed.has(tl)) {
+            const entry = parsed.get(tl);
+            this.abCache.set(key, { entry, checkedAt: now, retryAfter: 0 });
+            this.abEntries.set(key, entry);
+          } else {
+            this._commitAbFailure(key, now);
+          }
+        }
+      } else {
+        for (const tl of toplevelsToProbe) {
+          if (!state.pendingToplevels.has(tl)) continue;
+          this._commitAbFailure(probeKey(machine, tl), now);
+        }
+      }
+    } else {
+      for (const tl of toplevelsToProbe) {
+        if (!state.pendingToplevels.has(tl)) continue;
+        this._commitAbFailure(probeKey(machine, tl), now);
+      }
+    }
+
+    this.onUpdate();
+  }
+
   _commitEntry(key, entry, now) {
     if (entry.kind === "unavailable") {
       this._commitFailure(key, entry.error ?? "unavailable", now);
@@ -488,12 +717,25 @@ export class ProbeManager {
     this.entries.set(key, entry);
   }
 
+  _commitAbFailure(key, now) {
+    const prev = this.abCache.get(key);
+    const retryAfter = now + this.retryBackoffMs;
+    if (prev) {
+      this.abCache.set(key, { ...prev, retryAfter });
+      return;
+    }
+    this.abCache.set(key, { entry: null, checkedAt: 0, retryAfter });
+  }
+
   pause() {
     this.paused = true;
     for (const state of this.machines.values()) {
       state.version += 1;
       state.dirty = false;
       state.forceRefresh = false;
+      state.abVersion += 1;
+      state.abDirty = false;
+      state.abForceRefresh = false;
     }
   }
 

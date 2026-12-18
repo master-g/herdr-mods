@@ -318,7 +318,6 @@ export default class ProjectTree extends View {
 
     this.scroll = ScrollHandle.new();
     this.hoveredRow = null;
-    this.pointerAt = 0;
     this.lastDurBucket = Math.floor(Date.now() / 30000);
     this.revealedId = null;
     this.revealedIdx = -1;
@@ -705,13 +704,14 @@ export default class ProjectTree extends View {
 
   renderRow(t, row, userHome, nowMs) {
     const hovered = this.hoveredRow === row.id;
+    const onMouseMove = (_e, cx) => {
+      if (this.hoveredRow !== row.id) {
+        this.hoveredRow = row.id;
+        cx.notify();
+      }
+    };
     const onHover = (over, cx) => {
-      if (over) {
-        if (Date.now() - this.pointerAt < 150 && this.hoveredRow !== row.id) {
-          this.hoveredRow = row.id;
-          cx.notify();
-        }
-      } else if (this.hoveredRow === row.id) {
+      if (!over && this.hoveredRow === row.id) {
         this.hoveredRow = null;
         cx.notify();
       }
@@ -737,6 +737,7 @@ export default class ProjectTree extends View {
         .rounded(7)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
+        .on_mouse_move(onMouseMove)
         .on_hover(onHover)
         .on_click((_e, cx) => {
           toggleCollapsedKey(row.collapseKey, this.localCollapsed);
@@ -834,6 +835,7 @@ export default class ProjectTree extends View {
         .cursor_pointer()
         .when(row.active, (el) => el.bg(t.raised ?? t.hover))
         .when(!row.active, (el) => el.hover((s) => s.bg(t.hover)))
+        .on_mouse_move(onMouseMove)
         .on_hover(onHover)
         .on_click((_e, cx) => {
           toggleCollapsedKey(row.collapseKey, this.localCollapsed);
@@ -1074,6 +1076,7 @@ export default class ProjectTree extends View {
       terminals: ts,
       agents: as,
       probes: this.probeManager?.entries ?? new Map(),
+      aheadBehind: this.probeManager?.abEntries ?? new Map(),
     });
 
     if (narrow) {
@@ -1133,9 +1136,6 @@ export default class ProjectTree extends View {
             .overflow_y_scrollbar()
             .mode("hover")
             .track_scroll(this.scroll)
-            .on_mouse_move(() => {
-              this.pointerAt = Date.now();
-            })
             .children(rows.map((row) => this.renderRow(t, row, userHome, nowMs)))
         )
       );

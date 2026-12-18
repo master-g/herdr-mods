@@ -9,8 +9,10 @@ import os from "node:os";
 
 import {
   ProbeManager,
+  buildAheadBehindScript,
   buildBatchScript,
   classifyGitPaths,
+  parseAheadBehindStdout,
   parseBatchStdout,
   probeKey,
 } from "./probe.js";
@@ -278,6 +280,16 @@ test("buildBatchScript falls back cleanly on older git (< 2.31) that echoes --pa
     });
     const brokenParsed = parseBatchStdout([nested], brokenOut.stdout);
     assert.equal(brokenParsed.get(nested)?.kind, "unavailable");
+
+    // P2-9: CDPATH pointing at the repo root must NOT pollute resolve_abs output with extra stdout lines
+    const cdpathEnv = { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, CDPATH: repo };
+    const cdpathOut = await runSh(buildBatchScript(), [repo], cdpathEnv);
+    const cdpathParsed = parseBatchStdout([repo], cdpathOut.stdout);
+    const cdpathEntry = cdpathParsed.get(repo);
+    assert.equal(cdpathEntry.kind, "git");
+    assert.equal(cdpathEntry.toplevel, repo);
+    assert.equal(cdpathEntry.commonDir, path.join(repo, ".git"));
+    assert.equal(cdpathEntry.linked, false);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
@@ -297,11 +309,16 @@ test("ProbeManager destructures ExecResult, isolates machines, reschedules dirty
   let now = 1000;
   let updates = 0;
   const calls = [];
+  const abCalls = [];
 
   const mgr = new ProbeManager({
     execFn: (cmd, args, opts) => {
       const d = deferred();
-      calls.push({ cmd, args, opts, cwds: args.slice(3), d });
+      if (args[1] === mgr.abScript) {
+        abCalls.push({ cmd, args, opts, toplevels: args.slice(3), d });
+      } else {
+        calls.push({ cmd, args, opts, cwds: args.slice(3), d });
+      }
       return d.promise;
     },
     nowFn: () => now,
@@ -512,14 +529,17 @@ test("parseBatchStdout decodes OK:ahead:behind while keeping plain OK keys uncha
   assert.equal("behind" in parsed.get("/repos/zero-encoded"), false);
 });
 
-test("buildBatchScript reports real ahead/behind counts against upstream without disturbing positional args", async () => {
+test("buildAheadBehindScript and parseAheadBehindStdout report real ahead/behind, branch, synced, no-upstream, detached HEAD, and truncated frames", async () => {
   const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pt-ab-")));
   try {
     const bareRemote = path.join(tmp, "origin.git");
     const cloneA = path.join(tmp, "clone-a");
     const cloneB = path.join(tmp, "clone-b");
     const synced = path.join(tmp, "clone-synced");
+    const noUpstream = path.join(tmp, "local-only");
+    const detached = path.join(tmp, "detached-repo");
     await fs.mkdir(bareRemote, { recursive: true });
+    await fs.mkdir(noUpstream, { recursive: true });
     await git(bareRemote, ["init", "--bare", "-b", "main"]);
 
     await git(tmp, ["clone", bareRemote, cloneA]);
@@ -536,6 +556,13 @@ test("buildBatchScript reports real ahead/behind counts against upstream without
     await git(cloneB, ["push", "origin", "main"]);
 
     await git(tmp, ["clone", bareRemote, synced]);
+    await git(tmp, ["clone", bareRemote, detached]);
+    await git(detached, ["checkout", "--detach", "HEAD"]);
+
+    await git(noUpstream, ["init", "-b", "local-feat"]);
+    await fs.writeFile(path.join(noUpstream, "x.txt"), "x\n");
+    await git(noUpstream, ["add", "."]);
+    await git(noUpstream, ["commit", "-m", "local"]);
 
     await fs.writeFile(path.join(cloneA, "local1.txt"), "1\n");
     await git(cloneA, ["add", "."]);
@@ -545,24 +572,117 @@ test("buildBatchScript reports real ahead/behind counts against upstream without
     await git(cloneA, ["commit", "-m", "local 2"]);
     await git(cloneA, ["fetch", "origin"]);
 
-    const cwds = [cloneA, synced, cloneB];
-    const { stdout } = await runSh(buildBatchScript(), cwds);
-    const parsed = parseBatchStdout(cwds, stdout);
+    // P1-3: buildBatchScript stays path-only (no ahead/behind embedded)
+    const cwds = [cloneA, synced, cloneB, noUpstream, detached];
+    const batchOut = await runSh(buildBatchScript(), cwds);
+    const batchParsed = parseBatchStdout(cwds, batchOut.stdout);
+    assert.equal(batchParsed.get(cloneA).kind, "git");
+    assert.equal("ahead" in batchParsed.get(cloneA), false);
+    assert.equal("behind" in batchParsed.get(cloneA), false);
 
-    const aEntry = parsed.get(cloneA);
-    assert.equal(aEntry.kind, "git");
-    assert.equal(aEntry.ahead, 2);
-    assert.equal(aEntry.behind, 1);
+    // Secondary ahead/behind script reports atomic branch + counts
+    const abOut = await runSh(buildAheadBehindScript(), cwds);
+    const abParsed = parseAheadBehindStdout(cwds, abOut.stdout);
+    assert.deepEqual(abParsed.get(cloneA), { ahead: 2, behind: 1, branch: "main" });
+    assert.deepEqual(abParsed.get(synced), { ahead: 0, behind: 0, branch: "main" });
+    assert.deepEqual(abParsed.get(cloneB), { ahead: 0, behind: 0, branch: "main" });
+    assert.deepEqual(abParsed.get(noUpstream), { ahead: 0, behind: 0, branch: "local-feat" });
+    assert.deepEqual(abParsed.get(detached), { ahead: 0, behind: 0, branch: null });
 
-    const syncedEntry = parsed.get(synced);
-    assert.equal(syncedEntry.kind, "git");
-    assert.equal("ahead" in syncedEntry, false);
-    assert.equal("behind" in syncedEntry, false);
-
-    const bEntry = parsed.get(cloneB);
-    assert.equal(bEntry.kind, "git");
-    assert.equal(bEntry.repoName, "clone-b");
+    // Truncated trailing frame without NUL terminator is ignored safely
+    const truncated = ["0", "OK", "main", "2:1", "1", "OK", "main", "9:9"].join("\0");
+    const truncParsed = parseAheadBehindStdout([cloneA, synced], truncated);
+    assert.deepEqual(truncParsed.get(cloneA), { ahead: 2, behind: 1, branch: "main" });
+    assert.equal(truncParsed.has(synced), false);
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("P1-3 regression: ProbeManager decouples ahead/behind timeout from classification, deduplicates by [machine, toplevel], and cancels both on pause/dispose", async () => {
+  let now = 1000;
+  const classifyCalls = [];
+  const abCalls = [];
+
+  const mgr = new ProbeManager({
+    execFn: (cmd, args, opts) => {
+      const d = deferred();
+      if (args[1] === mgr.abScript) {
+        abCalls.push({ toplevels: args.slice(3), opts, d });
+      } else {
+        classifyCalls.push({ cwds: args.slice(3), opts, d });
+      }
+      return d.promise;
+    },
+    nowFn: () => now,
+    timeoutMs: 5000,
+    abTimeoutMs: 3000,
+    retryBackoffMs: 10_000,
+  });
+
+  // Two cwds inside the same worktree -> classification runs first, zero AB calls yet
+  const targets = [
+    { machine: null, cwd: "/repo" },
+    { machine: null, cwd: "/repo/sub" },
+  ];
+  mgr.sync(targets);
+  assert.equal(classifyCalls.length, 1);
+  assert.equal(abCalls.length, 0);
+
+  classifyCalls[0].d.resolve({
+    code: 0,
+    stdout: [
+      "0", "OK", "/repo", "/repo/.git",
+      "1", "OK", "/repo", "/repo/.git",
+      "",
+    ].join("\0"),
+    stderr: "",
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(mgr.get(null, "/repo").kind, "git");
+  assert.equal(mgr.get(null, "/repo/sub").kind, "git");
+
+  // Next sync triggers ONE deduplicated ahead/behind probe for toplevel "/repo" with abTimeoutMs
+  mgr.sync(targets);
+  assert.equal(classifyCalls.length, 1);
+  assert.equal(abCalls.length, 1);
+  assert.deepEqual(abCalls[0].toplevels, ["/repo"]);
+  assert.equal(abCalls[0].opts.timeout, 3000);
+
+  // Ahead/behind times out -> git classification MUST remain intact!
+  abCalls[0].d.reject(new Error("ETIMEDOUT"));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(mgr.get(null, "/repo").kind, "git");
+  assert.equal(mgr.get(null, "/repo/sub").kind, "git");
+  assert.equal(mgr.getAheadBehind(null, "/repo"), null);
+
+  // Respects backoff before retrying AB
+  now += 5000;
+  mgr.sync(targets);
+  assert.equal(abCalls.length, 1);
+
+  // After backoff expires, AB retries and commits atomic pair
+  now += 6000;
+  mgr.sync(targets);
+  assert.equal(abCalls.length, 2);
+  abCalls[1].d.resolve({
+    code: 0,
+    stdout: ["0", "OK", "main", "3:1", ""].join("\0"),
+    stderr: "",
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(mgr.getAheadBehind(null, "/repo"), { ahead: 3, behind: 1, branch: "main" });
+
+  // Pause cancels in-flight AB results cleanly
+  mgr.sync(targets, { force: true });
+  assert.equal(abCalls.length, 3);
+  mgr.pause();
+  abCalls[2].d.resolve({
+    code: 0,
+    stdout: ["0", "OK", "main", "9:9", ""].join("\0"),
+    stderr: "",
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(mgr.getAheadBehind(null, "/repo"), { ahead: 3, behind: 1, branch: "main" });
+  mgr.dispose();
 });
